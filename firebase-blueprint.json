@@ -1,0 +1,55 @@
+{
+  "entities": {
+    "User": {
+      "collection": "users",
+      "fields": {
+        "uid": "string",
+        "email": "string",
+        "displayName": "string",
+        "role": "string",
+        "phone": "string",
+        "factoryName": "string",
+        "factoryGate": "string",
+        "createdAt": "timestamp"
+      }
+    },
+    "Subscription": {
+      "collection": "subscriptions",
+      "fields": {
+        "userId": "string",
+        "planName": "string",
+        "shift": "string",
+        "remainingMeals": "number",
+        "totalMeals": "number",
+        "startDate": "timestamp",
+        "endDate": "timestamp",
+        "status": "string"
+      }
+    },
+    "DeliveryOrder": {
+      "collection": "delivery_orders",
+      "fields": {
+        "orderId": "string",
+        "customerId": "string",
+        "customerName": "string",
+        "factory": "string",
+        "gate": "string",
+        "shift": "string",
+        "assignedPartnerId": "string",
+        "status": "string",
+        "verificationCode": "string",
+        "date": "timestamp"
+      }
+    },
+    "Payment": {
+      "collection": "payments",
+      "fields": {
+        "userId": "string",
+        "amount": "number",
+        "utr": "string",
+        "status": "string",
+        "createdAt": "timestamp"
+      }
+    }
+  }
+}

@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email == 'vijaykumawat772787@gmail.com' ||
+        request.auth.token.email == 'vijaykumawat3666@gmail.com' ||
+        request.auth.token.email == 'theprinthous3666@gmail.com' ||
+        resource.data.role == 'super_admin'
+      );
+    }
+    
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+      allow delete: if isSuperAdmin();
+    }
+    
+    match /subscriptions/{subId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+    
+    match /delivery_orders/{orderId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+    
+    match /payments/{paymentId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    match /kitchen_production/{prodId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    match /inventory/{itemId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    match /expenses/{expId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    match /reviews/{revId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read, write: if isAuthenticated();
+    }
+  }
+}

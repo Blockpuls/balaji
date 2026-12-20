@@ -1,0 +1,148 @@
+package com.example.ui.admin
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.*
+import com.example.ui.customer.ActionBanner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
+
+    val users: StateFlow<List<UserProfile>> = repo.observeUsers().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val partners: StateFlow<List<DeliveryPartnerProfile>> = repo.observePartners().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val factories: StateFlow<List<com.example.data.Factory>> = repo.observeFactories().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val plans: StateFlow<List<SubscriptionPlan>> = repo.observePlans().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val subscriptions: StateFlow<List<CustomerSubscription>> = repo.observeSubscriptions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val payments: StateFlow<List<PaymentRecord>> = repo.observePayments().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val deliveries: StateFlow<List<DeliveryOrder>> = repo.observeDeliveries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val verificationLogs: StateFlow<List<VerificationLog>> = repo.observeVerificationLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val factoryRequests: StateFlow<List<FactoryRequest>> = repo.observeFactoryRequests().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val partnerEarnings: StateFlow<List<PartnerEarningRecord>> = repo.observePartnerEarnings().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val partnerPayouts: StateFlow<List<PartnerPayoutRecord>> = repo.observePartnerPayouts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val menuItems: StateFlow<List<DailyMenuItem>> = repo.observeMenu().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val leaveRequests: StateFlow<List<LeaveRequest>> = repo.observeLeaveRequests().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val holidays: StateFlow<List<HolidayRecord>> = repo.observeHolidays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val referrals: StateFlow<List<ReferralRecord>> = repo.observeReferrals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val walletTransactions: StateFlow<List<WalletTransaction>> = repo.observeWalletTransactions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val reviews: StateFlow<List<FoodReview>> = repo.observeReviews().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val supportTickets: StateFlow<List<SupportTicket>> = repo.observeSupportTickets().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val announcements: StateFlow<List<Announcement>> = repo.observeAnnouncements().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val auditLogs: StateFlow<List<AdminAuditLog>> = repo.observeAuditLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val featureConfig: StateFlow<CustomerFeatureConfig> = repo.observeFeatureConfig().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CustomerFeatureConfig())
+    val referralRate: StateFlow<Double> = repo.observeReferralRate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 8.0)
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _banner = MutableStateFlow<ActionBanner?>(null)
+    val banner: StateFlow<ActionBanner?> = _banner.asStateFlow()
+
+    fun clearBanner() { _banner.value = null }
+
+    private fun launchAction(successMessage: String, block: suspend () -> Result<Unit>) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = block()
+            _banner.value = res.fold(
+                onSuccess = { ActionBanner(successMessage) },
+                onFailure = { ActionBanner(it.message ?: "Action failed.", isError = true) }
+            )
+            _isBusy.value = false
+        }
+    }
+
+    fun updateCustomer(uid: String, name: String, phone: String, address: String, factoryName: String, gate: String, status: String, prevStatus: String, reason: String = "") =
+        launchAction("Customer updated & audited.") { repo.updateUserProfileAndStatus(uid, name, phone, address, factoryName, gate, status, prevStatus, reason) }
+
+    fun convertRole(uid: String, email: String, newRole: String, prevRole: String) =
+        launchAction("Role updated to $newRole.") { repo.convertUserRole(uid, email, newRole, prevRole) }
+
+    fun updatePartner(partnerUid: String, status: String, factory: com.example.data.Factory?, routes: String, rate: Double, pinEnabled: Boolean, prevSummary: String, reason: String = "") =
+        launchAction("Partner updated & synced.") { repo.updatePartnerAssignment(partnerUid, status, factory, routes, rate, pinEnabled, prevSummary, reason) }
+
+    fun resetPartnerPin(partnerUid: String) =
+        launchAction("Shift PIN reset.") { repo.resetPartnerShiftPin(partnerUid) }
+
+    fun addPartnerEarning(partnerId: String, dateString: String, deliveriesCount: Int, amount: Double, incentive: Double, desc: String) =
+        launchAction("Partner earning recorded.") { repo.recordPartnerEarning(partnerId, dateString, deliveriesCount, amount, incentive, desc) }
+
+    fun addPartnerPayout(partnerId: String, amount: Double, period: String, status: String, ref: String) =
+        launchAction("Payout $status recorded.") { repo.recordPartnerPayout(partnerId, amount, period, status, ref) }
+
+    fun resolveFactoryRequest(reqId: String, partnerId: String, status: String, reply: String) =
+        launchAction("Factory request marked $status.") { repo.resolveFactoryRequest(reqId, partnerId, status, reply) }
+
+    fun saveFactory(factory: com.example.data.Factory) =
+        launchAction("Factory saved.") { repo.saveFactory(factory) }
+
+    fun deleteFactory(factory: com.example.data.Factory) =
+        launchAction("Factory deleted.") { repo.deleteFactorySafely(factory) }
+
+    fun savePlan(plan: SubscriptionPlan) =
+        launchAction("Tiffin plan saved & synced.") { repo.savePlan(plan) }
+
+    fun createManualSubscription(userId: String, plan: SubscriptionPlan) =
+        launchAction("Manual subscription activated.") { repo.createManualSubscription(userId, plan) }
+
+    fun updateSubscription(sub: CustomerSubscription, status: String, extraDays: Int = 0, extraMeals: Int = 0, reason: String = "") =
+        launchAction("Subscription updated.") { repo.updateSubscriptionStatusOrExtend(sub, status, extraDays, extraMeals, reason) }
+
+    fun approvePayment(payment: PaymentRecord) {
+        val plan = plans.value.firstOrNull { it.id == payment.planId }
+            ?: plans.value.firstOrNull { it.name.equals(payment.planName, true) }
+        launchAction("Payment approved & subscription activated atomically.") { repo.approvePaymentAtomically(payment, plan) }
+    }
+
+    fun rejectPayment(payment: PaymentRecord, reason: String) =
+        launchAction("Payment rejected & audited.") { repo.rejectPayment(payment, reason) }
+
+    fun refundPayment(payment: PaymentRecord, reason: String) =
+        launchAction("Refund recorded safely.") { repo.recordRefund(payment, reason) }
+
+    fun addManualPayment(userId: String, amount: Double, ref: String, note: String) =
+        launchAction("Manual payment recorded.") { repo.addManualPayment(userId, amount, ref, note) }
+
+    fun correctDelivery(order: DeliveryOrder, partnerId: String, partnerName: String, status: String, holidayApproved: Boolean, reason: String) =
+        launchAction("Delivery corrected & audited.") { repo.reassignOrCorrectDelivery(order, partnerId, partnerName, status, holidayApproved, reason) }
+
+    fun saveMenuItem(item: DailyMenuItem) =
+        launchAction("Food menu saved & synced.") { repo.saveMenuItem(item) }
+
+    fun publishAnnouncement(title: String, msg: String, target: String = "ALL") =
+        launchAction("Announcement published.") { repo.publishAnnouncement(title, msg, target) }
+
+    fun resolveLeave(req: LeaveRequest, status: String, remark: String) =
+        launchAction("Holiday request $status.") { repo.resolveLeaveRequest(req, status, remark) }
+
+    fun publishCommonHoliday(holiday: HolidayRecord) =
+        launchAction("Holiday notice published.") { repo.saveCommonHoliday(holiday) }
+
+    fun adjustWallet(userId: String, type: String, amount: Double, reason: String) =
+        launchAction("Wallet $type applied & audited.") { repo.adjustCustomerWallet(userId, type, amount, reason) }
+
+    fun updateReferralStatus(rec: ReferralRecord, status: String) =
+        launchAction("Referral marked $status.") { repo.updateReferralStatus(rec, status) }
+
+    fun moderateReview(rev: FoodReview, status: String, hidden: Boolean, reply: String) =
+        launchAction("Review updated.") { repo.moderateReview(rev, status, hidden, reply) }
+
+    fun resolveTicket(ticket: SupportTicket, status: String, reply: String) =
+        launchAction("Ticket marked $status.") { repo.resolveSupportTicket(ticket, status, reply) }
+
+    fun saveAppConfig(cfg: CustomerFeatureConfig, rate: Double) =
+        launchAction("App settings & referral rate saved.") { repo.saveAppConfig(cfg, rate) }
+
+    class Factory(private val context: Context) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            AdminViewModel(AdminRepository(context.applicationContext)) as T
+    }
+}

@@ -88,8 +88,9 @@ fun MainAppRouter() {
             userRole = role
         })
     } else {
-        val emailLower = currentEmail.lowercase()
-        val isSuperAdmin = Repository.SUPER_ADMIN_EMAILS.contains(emailLower) || userRole == "super_admin"
+        val emailLower = currentEmail.trim().lowercase()
+        val isVerified = currentUser?.isEmailVerified != false
+        val isSuperAdmin = isVerified && Repository.SUPER_ADMIN_EMAILS.contains(emailLower)
 
         if (isSuperAdmin) {
             AdminMainScreen(userId = currentUid!!, email = currentEmail, onSignOut = {

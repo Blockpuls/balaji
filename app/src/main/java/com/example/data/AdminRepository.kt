@@ -1,0 +1,821 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+class AdminRepository(private val db: FirebaseFirestore) {
+
+    constructor(context: Context) : this(Repository.getFirestore(context))
+
+    data class AdminIdentity(val uid: String, val email: String)
+
+    private fun requireSuperAdmin(): AdminIdentity {
+        val user = Firebase.auth.currentUser
+        check(user != null) { "Please sign in as an authorized Super Admin." }
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        check(user.isEmailVerified && Repository.SUPER_ADMIN_EMAILS.contains(email)) {
+            "Access denied. This account is not an authorized Super Admin."
+        }
+        return AdminIdentity(uid = user.uid, email = email)
+    }
+
+    private inline fun <reified T> observeQuery(
+        tag: String,
+        crossinline buildQuery: (FirebaseFirestore) -> Query
+    ): Flow<List<T>> = callbackFlow {
+        val registration = buildQuery(db).addSnapshotListener { snapshot: QuerySnapshot?, error ->
+            if (error != null) {
+                Log.w(TAG, "Admin query failed for $tag: ${error.message}")
+                trySend(emptyList())
+                return@addSnapshotListener
+            }
+            val list = snapshot?.documents?.mapNotNull { doc ->
+                try {
+                    doc.toObject(T::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Deserialize error in $tag (${doc.id}): ${e.message}")
+                    null
+                }
+            } ?: emptyList()
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    fun observeUsers(): Flow<List<UserProfile>> = observeQuery("users") { it.collection("users") }
+    fun observePartners(): Flow<List<DeliveryPartnerProfile>> = observeQuery("delivery_partners") { it.collection("delivery_partners") }
+    fun observeFactories(): Flow<List<Factory>> = observeQuery("factories") { it.collection("factories") }
+    fun observePlans(): Flow<List<SubscriptionPlan>> = observeQuery("tiffin_plans") { it.collection("tiffin_plans") }
+    fun observeSubscriptions(): Flow<List<CustomerSubscription>> = observeQuery("subscriptions") { it.collection("subscriptions") }
+    fun observePayments(): Flow<List<PaymentRecord>> = observeQuery("payments") { it.collection("payments") }
+    fun observeDeliveries(): Flow<List<DeliveryOrder>> = observeQuery("delivery_orders") { it.collection("delivery_orders") }
+    fun observeVerificationLogs(): Flow<List<VerificationLog>> = observeQuery("delivery_verification_logs") { it.collection("delivery_verification_logs") }
+    fun observeFactoryRequests(): Flow<List<FactoryRequest>> = observeQuery("factory_requests") { it.collection("factory_requests") }
+    fun observePartnerEarnings(): Flow<List<PartnerEarningRecord>> = observeQuery("partner_earnings") { it.collection("partner_earnings") }
+    fun observePartnerPayouts(): Flow<List<PartnerPayoutRecord>> = observeQuery("partner_payouts") { it.collection("partner_payouts") }
+    fun observeMenu(): Flow<List<DailyMenuItem>> = observeQuery("menu") { it.collection("menu") }
+    fun observeLeaveRequests(): Flow<List<LeaveRequest>> = observeQuery("leave_requests") { it.collection("leave_requests") }
+    fun observeHolidays(): Flow<List<HolidayRecord>> = observeQuery("holidays") { it.collection("holidays") }
+    fun observeReferrals(): Flow<List<ReferralRecord>> = observeQuery("referrals") { it.collection("referrals") }
+    fun observeWalletTransactions(): Flow<List<WalletTransaction>> = observeQuery("wallet_transactions") { it.collection("wallet_transactions") }
+    fun observeReviews(): Flow<List<FoodReview>> = observeQuery("reviews") { it.collection("reviews") }
+    fun observeSupportTickets(): Flow<List<SupportTicket>> = observeQuery("support_tickets") { it.collection("support_tickets") }
+    fun observeAnnouncements(): Flow<List<Announcement>> = observeQuery("announcements") { it.collection("announcements") }
+    fun observeAuditLogs(): Flow<List<AdminAuditLog>> = observeQuery("admin_audit_logs") { it.collection("admin_audit_logs") }
+
+    fun observeFeatureConfig(): Flow<CustomerFeatureConfig> = callbackFlow {
+        val reg = db.collection("business_settings").document("app_config")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(CustomerFeatureConfig())
+                    return@addSnapshotListener
+                }
+                trySend(snap?.toObject(CustomerFeatureConfig::class.java) ?: CustomerFeatureConfig())
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeReferralRate(): Flow<Double> = callbackFlow {
+        val reg = db.collection("business_settings").document("referral_config")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(8.0)
+                    return@addSnapshotListener
+                }
+                val rate = (snap?.get("commissionPerRenewal") as? Number)?.toDouble() ?: 8.0
+                trySend(rate)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    private fun auditMap(
+        admin: AdminIdentity,
+        actionType: String,
+        targetCollection: String,
+        targetId: String,
+        previousValue: String = "",
+        newValue: String = "",
+        reason: String = "",
+        referenceId: String = ""
+    ): HashMap<String, Any> = hashMapOf(
+        "adminUid" to admin.uid,
+        "adminEmail" to admin.email,
+        "actionType" to actionType,
+        "targetCollection" to targetCollection,
+        "targetId" to targetId,
+        "previousValue" to previousValue,
+        "newValue" to newValue,
+        "reason" to reason,
+        "referenceId" to referenceId,
+        "createdAt" to FieldValue.serverTimestamp()
+    )
+
+    private suspend fun writeAudit(
+        admin: AdminIdentity,
+        actionType: String,
+        targetCollection: String,
+        targetId: String,
+        previousValue: String = "",
+        newValue: String = "",
+        reason: String = "",
+        referenceId: String = ""
+    ) {
+        try {
+            db.collection("admin_audit_logs").add(
+                auditMap(admin, actionType, targetCollection, targetId, previousValue, newValue, reason, referenceId)
+            ).await()
+        } catch (e: Exception) {
+            Log.w(TAG, "Audit log write warning: ${e.message}")
+        }
+    }
+
+    private suspend fun sendNotification(userId: String, title: String, body: String, type: String) {
+        try {
+            db.collection("notifications").add(
+                hashMapOf(
+                    "userId" to userId,
+                    "title" to title,
+                    "body" to body,
+                    "type" to type,
+                    "isRead" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: Exception) {
+            Log.w(TAG, "Notification dispatch warning: ${e.message}")
+        }
+    }
+
+    // --- CUSTOMER & ROLE MANAGEMENT ---
+    suspend fun updateUserProfileAndStatus(
+        targetUid: String,
+        displayName: String,
+        phone: String,
+        address: String,
+        factoryName: String,
+        factoryGate: String,
+        accountStatus: String,
+        previousStatus: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val ref = db.collection("users").document(targetUid)
+        ref.update(
+            hashMapOf<String, Any>(
+                "displayName" to displayName.trim(),
+                "phone" to phone.trim(),
+                "address" to address.trim(),
+                "factoryName" to factoryName.trim(),
+                "factoryGate" to factoryGate.trim(),
+                "accountStatus" to accountStatus
+            )
+        ).await()
+        writeAudit(admin, "CUSTOMER_UPDATE", "users", targetUid, "status=$previousStatus", "status=$accountStatus, factory=$factoryName", reason)
+        if (previousStatus != accountStatus) {
+            sendNotification(targetUid, "Account Status Updated", "Your account status is now $accountStatus.", "general")
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun convertUserRole(targetUid: String, targetEmail: String, newRole: String, previousRole: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(newRole == "customer" || newRole == "delivery_partner") {
+            "Only Customer and Delivery Partner roles can be assigned."
+        }
+        require(!Repository.SUPER_ADMIN_EMAILS.contains(targetEmail.trim().lowercase())) {
+            "Cannot demote or alter a permanent Super Admin account."
+        }
+        db.collection("users").document(targetUid).update("role", newRole).await()
+        if (newRole == "delivery_partner") {
+            val partnerRef = db.collection("delivery_partners").document(targetUid)
+            if (!partnerRef.get().await().exists()) {
+                val uSnap = db.collection("users").document(targetUid).get().await()
+                partnerRef.set(
+                    hashMapOf(
+                        "name" to (uSnap.getString("displayName") ?: "Delivery Partner"),
+                        "phone" to (uSnap.getString("phone") ?: ""),
+                        "photoUrl" to (uSnap.getString("photoUrl") ?: ""),
+                        "status" to "Active",
+                        "assignedFactoryId" to "",
+                        "assignedFactoryName" to "",
+                        "assignedFactoryLocation" to "",
+                        "assignedRoutes" to "",
+                        "morningTiming" to "12:30 PM – 2:00 PM",
+                        "eveningTiming" to "7:00 PM – 9:00 PM",
+                        "perDeliveryRate" to 0.0,
+                        "earningsConfigured" to false,
+                        "shiftPinEnabled" to false,
+                        "shiftPinHash" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+        writeAudit(admin, "ROLE_CHANGE", "users", targetUid, previousRole, newRole)
+        sendNotification(targetUid, "Role Updated", "Your Balaji Tiffin account role is now ${if (newRole == "delivery_partner") "Delivery Partner" else "Customer"}.", "general")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- DELIVERY PARTNER MANAGEMENT ---
+    suspend fun updatePartnerAssignment(
+        partnerUid: String,
+        status: String,
+        factory: Factory?,
+        routes: String,
+        perDeliveryRate: Double,
+        shiftPinEnabled: Boolean,
+        previousSummary: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val ref = db.collection("delivery_partners").document(partnerUid)
+        val data = hashMapOf<String, Any>(
+            "status" to status,
+            "assignedFactoryId" to (factory?.id ?: ""),
+            "assignedFactoryName" to (factory?.name ?: ""),
+            "assignedFactoryLocation" to (factory?.location?.ifBlank { factory.address } ?: ""),
+            "assignedRoutes" to routes.trim(),
+            "perDeliveryRate" to perDeliveryRate.coerceAtLeast(0.0),
+            "earningsConfigured" to (perDeliveryRate > 0.0),
+            "shiftPinEnabled" to shiftPinEnabled,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (ref.get().await().exists()) {
+            ref.update(data).await()
+        } else {
+            val uSnap = db.collection("users").document(partnerUid).get().await()
+            data["name"] = uSnap.getString("displayName") ?: "Delivery Partner"
+            data["phone"] = uSnap.getString("phone") ?: ""
+            data["photoUrl"] = uSnap.getString("photoUrl") ?: ""
+            data["morningTiming"] = "12:30 PM – 2:00 PM"
+            data["eveningTiming"] = "7:00 PM – 9:00 PM"
+            data["shiftPinHash"] = ""
+            ref.set(data).await()
+        }
+        writeAudit(
+            admin, "PARTNER_UPDATE", "delivery_partners", partnerUid,
+            previousSummary, "status=$status, factory=${factory?.name.orEmpty()}, rate=$perDeliveryRate", reason
+        )
+        sendNotification(partnerUid, "Partner Status / Assignment Updated", "Status: $status · Factory: ${factory?.name.orEmpty().ifBlank { "Unassigned" }}", "delivery")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun resetPartnerShiftPin(partnerUid: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("delivery_partners").document(partnerUid).update(
+            mapOf("shiftPinHash" to "", "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        writeAudit(admin, "PARTNER_PIN_RESET", "delivery_partners", partnerUid, "hashed_pin", "cleared")
+        sendNotification(partnerUid, "Shift PIN Reset", "Admin reset your Shift PIN. Set a new PIN in My Profile if enabled.", "general")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun recordPartnerEarning(
+        partnerId: String,
+        dateString: String,
+        completedDeliveries: Int,
+        amount: Double,
+        incentiveAmount: Double,
+        description: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(amount >= 0 && incentiveAmount >= 0) { "Amounts must be non-negative." }
+        val ref = db.collection("partner_earnings").add(
+            hashMapOf(
+                "partnerId" to partnerId,
+                "dateString" to dateString.ifBlank { todayDateString() },
+                "completedDeliveries" to completedDeliveries,
+                "amount" to amount,
+                "incentiveAmount" to incentiveAmount,
+                "description" to description.trim(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "PARTNER_EARNING_ADDED", "partner_earnings", ref.id, "", "partner=$partnerId, amt=$amount, inc=$incentiveAmount")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun recordPartnerPayout(
+        partnerId: String,
+        amount: Double,
+        periodLabel: String,
+        status: String,
+        referenceId: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(amount > 0) { "Payout amount must be greater than ₹0." }
+        val ref = db.collection("partner_payouts").add(
+            hashMapOf(
+                "partnerId" to partnerId,
+                "amount" to amount,
+                "periodLabel" to periodLabel.trim(),
+                "status" to status,
+                "referenceId" to referenceId.trim(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "PARTNER_PAYOUT", "partner_payouts", ref.id, "", "partner=$partnerId, amt=$amount, status=$status", referenceId = referenceId)
+        sendNotification(partnerId, "Payout $status", "Payout of ₹${"%.0f".format(amount)} ($periodLabel) is $status.", "payment")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun resolveFactoryRequest(requestId: String, partnerId: String, status: String, response: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("factory_requests").document(requestId).update(
+            mapOf("status" to status, "adminResponse" to response.trim(), "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        writeAudit(admin, "FACTORY_REQUEST_$status", "factory_requests", requestId, "", "status=$status, reply=$response")
+        sendNotification(partnerId, "Factory Request $status", response.ifBlank { "Your factory request was marked $status." }, "delivery")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- FACTORY MANAGEMENT ---
+    suspend fun saveFactory(factory: Factory): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(factory.name.trim().length >= 2) { "Factory name is required." }
+        val payload = hashMapOf<String, Any>(
+            "name" to factory.name.trim(),
+            "address" to factory.address.trim(),
+            "location" to factory.location.trim(),
+            "contactName" to factory.contactName.trim(),
+            "contactPhone" to factory.contactPhone.trim(),
+            "active" to factory.active,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val id = if (factory.id.isBlank()) {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+            db.collection("factories").add(payload).await().id
+        } else {
+            db.collection("factories").document(factory.id).update(payload).await()
+            factory.id
+        }
+        writeAudit(admin, if (factory.id.isBlank()) "FACTORY_CREATE" else "FACTORY_UPDATE", "factories", id, "", "name=${factory.name}, active=${factory.active}")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun deleteFactorySafely(factory: Factory): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val hasPartner = !db.collection("delivery_partners").whereEqualTo("assignedFactoryId", factory.id).limit(1).get().await().isEmpty
+        val hasOrder = !db.collection("delivery_orders").whereEqualTo("factoryId", factory.id).limit(1).get().await().isEmpty
+        val hasCustomer = !db.collection("users").whereEqualTo("factoryName", factory.name).limit(1).get().await().isEmpty
+        require(!hasPartner && !hasOrder && !hasCustomer) {
+            "Cannot delete factory with existing customers, partner assignments, or delivery history. Deactivate it instead."
+        }
+        db.collection("factories").document(factory.id).delete().await()
+        writeAudit(admin, "FACTORY_DELETE", "factories", factory.id, factory.name, "deleted")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- PLANS & SUBSCRIPTIONS (With Immutable Snapshots) ---
+    suspend fun savePlan(plan: SubscriptionPlan): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(plan.name.trim().isNotBlank() && plan.price > 0 && plan.durationDays > 0) {
+            "Enter valid plan name, price, and duration."
+        }
+        val payload = hashMapOf<String, Any>(
+            "name" to plan.name.trim(),
+            "description" to plan.description.trim(),
+            "mealDetails" to plan.mealDetails.trim(),
+            "durationDays" to plan.durationDays,
+            "totalMeals" to if (plan.totalMeals > 0) plan.totalMeals else plan.durationDays * if (plan.shift == "Both") 2 else 1,
+            "price" to plan.price,
+            "shift" to plan.shift,
+            "morningAvailable" to (plan.shift != "Evening"),
+            "eveningAvailable" to (plan.shift != "Morning"),
+            "morningTiming" to plan.morningTiming.trim(),
+            "eveningTiming" to plan.eveningTiming.trim(),
+            "holidayRules" to plan.holidayRules.trim(),
+            "badge" to plan.badge.trim(),
+            "active" to plan.active
+        )
+        val id = if (plan.id.isBlank()) {
+            db.collection("tiffin_plans").add(payload).await().id
+        } else {
+            db.collection("tiffin_plans").document(plan.id).set(payload).await()
+            plan.id
+        }
+        writeAudit(admin, if (plan.id.isBlank()) "PLAN_CREATE" else "PLAN_UPDATE", "tiffin_plans", id, "", "${plan.name} ₹${plan.price} active=${plan.active}")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun createManualSubscription(userId: String, plan: SubscriptionPlan): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val meals = if (plan.totalMeals > 0) plan.totalMeals else plan.durationDays * if (plan.shift == "Both") 2 else 1
+        val endDate = addDaysToToday(plan.durationDays)
+        val ref = db.collection("subscriptions").add(
+            hashMapOf(
+                "userId" to userId,
+                "planId" to plan.id,
+                "planName" to plan.name,
+                "shift" to plan.shift,
+                "remainingMeals" to meals,
+                "consumedMeals" to 0,
+                "totalMeals" to meals,
+                "balanceAmount" to plan.price,
+                "renewalCount" to 1,
+                "status" to "Active",
+                "endDateString" to endDate,
+                "planPrice" to plan.price,
+                "durationDays" to plan.durationDays,
+                "holidayRules" to plan.holidayRules,
+                "morningTiming" to plan.morningTiming,
+                "eveningTiming" to plan.eveningTiming,
+                "startDate" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "SUBSCRIPTION_MANUAL_CREATE", "subscriptions", ref.id, "", "user=$userId plan=${plan.name} meals=$meals")
+        sendNotification(userId, "Subscription Activated", "${plan.name} is now active until $endDate.", "subscription")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun updateSubscriptionStatusOrExtend(
+        sub: CustomerSubscription,
+        newStatus: String,
+        extraDays: Int = 0,
+        extraMeals: Int = 0,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val newRemaining = (sub.remainingMeals + extraMeals).coerceAtLeast(0)
+        val newTotal = (sub.totalMeals + extraMeals).coerceAtLeast(newRemaining)
+        val newEndDate = if (extraDays > 0) addDaysToDate(sub.endDateString, extraDays) else sub.endDateString
+        db.collection("subscriptions").document(sub.id).update(
+            mapOf(
+                "status" to newStatus,
+                "remainingMeals" to newRemaining,
+                "totalMeals" to newTotal,
+                "endDateString" to newEndDate,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "SUBSCRIPTION_UPDATE", "subscriptions", sub.id, "status=${sub.status}, meals=${sub.remainingMeals}", "status=$newStatus, meals=$newRemaining, end=$newEndDate", reason)
+        sendNotification(sub.userId, "Subscription Updated", "${sub.planName} status: $newStatus · Meals left: $newRemaining", "subscription")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- PAYMENTS (Atomic Financial Integrity) ---
+    suspend fun approvePaymentAtomically(payment: PaymentRecord, matchingPlan: SubscriptionPlan?): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val payRef = db.collection("payments").document(payment.id)
+        val subRef = db.collection("subscriptions").document()
+        val auditRef = db.collection("admin_audit_logs").document()
+        val receipt = "BT-${System.currentTimeMillis().toString().takeLast(8)}"
+        val duration = matchingPlan?.durationDays ?: payment.durationDays.takeIf { it > 0 } ?: 30
+        val shift = matchingPlan?.shift ?: payment.shift.ifBlank { "Both" }
+        val meals = matchingPlan?.totalMeals?.takeIf { it > 0 } ?: duration * if (shift == "Both") 2 else 1
+        val endDate = addDaysToToday(duration)
+
+        db.runTransaction { tx ->
+            val snap = tx.get(payRef)
+            check(snap.exists()) { "Payment record not found." }
+            val currentStatus = snap.getString("status").orEmpty()
+            check(currentStatus == "Pending") { "Payment already processed ($currentStatus). Duplicate approval blocked." }
+
+            tx.update(
+                payRef,
+                mapOf(
+                    "status" to "Approved",
+                    "verifiedBy" to admin.uid,
+                    "receiptNumber" to receipt,
+                    "verifiedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                subRef,
+                hashMapOf(
+                    "userId" to payment.userId,
+                    "planId" to (matchingPlan?.id ?: payment.planId),
+                    "planName" to (matchingPlan?.name ?: payment.planName.ifBlank { "Tiffin Plan" }),
+                    "shift" to shift,
+                    "remainingMeals" to meals,
+                    "consumedMeals" to 0,
+                    "totalMeals" to meals,
+                    "balanceAmount" to payment.amount,
+                    "renewalCount" to 1,
+                    "status" to "Active",
+                    "endDateString" to endDate,
+                    "planPrice" to payment.amount,
+                    "durationDays" to duration,
+                    "holidayRules" to (matchingPlan?.holidayRules ?: ""),
+                    "morningTiming" to (matchingPlan?.morningTiming ?: "12:30 PM – 2:00 PM"),
+                    "eveningTiming" to (matchingPlan?.eveningTiming ?: "7:00 PM – 9:00 PM"),
+                    "startDate" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                auditRef,
+                auditMap(admin, "PAYMENT_APPROVED", "payments", payment.id, "Pending", "Approved (sub=${subRef.id}, receipt=$receipt)", "UTR ${payment.utr}", payment.utr)
+            )
+        }.await()
+
+        sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.0f".format(payment.amount)} verified. ${payment.planName} is active till $endDate.", "payment")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun rejectPayment(payment: PaymentRecord, reason: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(reason.trim().length >= 3) { "Please provide a rejection reason." }
+        val payRef = db.collection("payments").document(payment.id)
+        val auditRef = db.collection("admin_audit_logs").document()
+        db.runTransaction { tx ->
+            val snap = tx.get(payRef)
+            check(snap.getString("status") == "Pending") { "Only Pending payments can be rejected." }
+            tx.update(payRef, mapOf("status" to "Rejected", "rejectionReason" to reason.trim(), "verifiedBy" to admin.uid, "verifiedAt" to FieldValue.serverTimestamp()))
+            tx.set(auditRef, auditMap(admin, "PAYMENT_REJECTED", "payments", payment.id, "Pending", "Rejected", reason.trim(), payment.utr))
+        }.await()
+        sendNotification(payment.userId, "Payment Rejected", "UTR ${payment.utr} was rejected: ${reason.trim()}", "payment")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun recordRefund(payment: PaymentRecord, reason: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(payment.status == "Approved") { "Only Approved payments can be refunded." }
+        require(reason.trim().length >= 3) { "Enter refund reason." }
+        val origRef = db.collection("payments").document(payment.id)
+        val refundRef = db.collection("payments").document()
+        val auditRef = db.collection("admin_audit_logs").document()
+        db.runTransaction { tx ->
+            val snap = tx.get(origRef)
+            check(snap.getString("status") == "Approved") { "Payment is not in Approved state." }
+            tx.update(origRef, mapOf("status" to "Refunded", "refundReason" to reason.trim()))
+            tx.set(
+                refundRef,
+                hashMapOf(
+                    "userId" to payment.userId,
+                    "planId" to payment.planId,
+                    "planName" to "Refund: ${payment.planName}",
+                    "amount" to payment.amount,
+                    "utr" to "REF-${payment.utr}",
+                    "status" to "Refunded",
+                    "type" to "Refund",
+                    "refundReason" to reason.trim(),
+                    "referencePaymentId" to payment.id,
+                    "verifiedBy" to admin.uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "verifiedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(auditRef, auditMap(admin, "PAYMENT_REFUNDED", "payments", payment.id, "Approved", "Refunded (${refundRef.id})", reason.trim(), payment.utr))
+        }.await()
+        sendNotification(payment.userId, "Payment Refunded", "₹${"%.0f".format(payment.amount)} refunded: ${reason.trim()}", "payment")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun addManualPayment(userId: String, amount: Double, reference: String, note: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(userId.isNotBlank() && amount > 0 && reference.trim().length >= 3) { "Valid user, amount, and reference required." }
+        val dup = !db.collection("payments").whereEqualTo("utr", reference.trim()).limit(1).get().await().isEmpty
+        require(!dup) { "A payment record with this reference already exists." }
+        val receipt = "BT-M-${System.currentTimeMillis().toString().takeLast(6)}"
+        val ref = db.collection("payments").add(
+            hashMapOf(
+                "userId" to userId,
+                "planName" to "Manual Collection",
+                "amount" to amount,
+                "utr" to reference.trim(),
+                "status" to "Approved",
+                "type" to "Manual",
+                "receiptNumber" to receipt,
+                "adminNote" to note.trim(),
+                "verifiedBy" to admin.uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "verifiedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "PAYMENT_MANUAL", "payments", ref.id, "", "user=$userId amt=$amount ref=${reference.trim()}", note.trim(), reference.trim())
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- DELIVERIES (Audited Corrections, Zero Verification Log Deletion) ---
+    suspend fun reassignOrCorrectDelivery(
+        order: DeliveryOrder,
+        newPartnerId: String,
+        newPartnerName: String,
+        newStatus: String,
+        holidayApproved: Boolean,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(reason.trim().length >= 3) { "Provide an audit reason for this delivery correction." }
+        db.collection("delivery_orders").document(order.id).update(
+            mapOf(
+                "assignedPartnerId" to newPartnerId,
+                "partnerName" to newPartnerName,
+                "status" to newStatus,
+                "holidayApproved" to holidayApproved
+            )
+        ).await()
+        writeAudit(
+            admin, "DELIVERY_CORRECTION", "delivery_orders", order.id,
+            "partner=${order.assignedPartnerId}, status=${order.status}, holiday=${order.holidayApproved}",
+            "partner=$newPartnerId, status=$newStatus, holiday=$holidayApproved",
+            reason.trim()
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- MENU & ANNOUNCEMENTS ---
+    suspend fun saveMenuItem(item: DailyMenuItem): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(item.dayLabel.trim().isNotBlank()) { "Day label is required." }
+        val payload = hashMapOf<String, Any>(
+            "dayLabel" to item.dayLabel.trim(),
+            "planCategory" to item.planCategory.trim(),
+            "lunchItems" to item.lunchItems.trim(),
+            "dinnerItems" to item.dinnerItems.trim(),
+            "description" to item.description.trim(),
+            "shift" to item.shift,
+            "dateString" to item.dateString.trim(),
+            "imageUrl" to item.imageUrl.trim(),
+            "isSpecial" to item.isSpecial,
+            "isHolidayMenu" to item.isHolidayMenu,
+            "published" to item.published,
+            "sortOrder" to item.sortOrder
+        )
+        val id = if (item.id.isBlank()) {
+            db.collection("menu").add(payload).await().id
+        } else {
+            db.collection("menu").document(item.id).set(payload).await()
+            item.id
+        }
+        writeAudit(admin, "MENU_SAVE", "menu", id, "", "${item.dayLabel} (${item.planCategory}) published=${item.published}")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun publishAnnouncement(title: String, message: String, target: String = "ALL"): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(title.trim().isNotBlank() && message.trim().length >= 3) { "Title and message required." }
+        val ref = db.collection("announcements").add(
+            hashMapOf("title" to title.trim(), "message" to message.trim(), "published" to true, "createdAt" to FieldValue.serverTimestamp())
+        ).await()
+        sendNotification(target, title.trim(), message.trim(), "announcement")
+        writeAudit(admin, "ANNOUNCEMENT_PUBLISHED", "announcements", ref.id, "", "$title -> $target")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- HOLIDAYS & LEAVE REQUESTS ---
+    suspend fun resolveLeaveRequest(req: LeaveRequest, newStatus: String, remark: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("leave_requests").document(req.id).update(
+            mapOf("status" to newStatus, "adminRemark" to remark.trim())
+        ).await()
+        if (newStatus == "Approved") {
+            val orders = db.collection("delivery_orders")
+                .whereEqualTo("customerId", req.userId)
+                .whereEqualTo("dateString", req.startDate)
+                .get()
+                .await()
+            for (doc in orders.documents) {
+                val shift = doc.getString("shift").orEmpty()
+                if (req.shift == "Both" || shift.equals(req.shift, true)) {
+                    if (doc.getString("status") != "Completed") {
+                        doc.reference.update("holidayApproved", true).await()
+                    }
+                }
+            }
+        }
+        writeAudit(admin, "HOLIDAY_$newStatus", "leave_requests", req.id, req.status, newStatus, remark.trim())
+        sendNotification(req.userId, "Holiday Request $newStatus", "${req.startDate} (${req.shift}) — ${remark.ifBlank { newStatus }}", "holiday")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun saveCommonHoliday(holiday: HolidayRecord): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(holiday.title.trim().isNotBlank() && holiday.dateString.trim().isNotBlank()) { "Title and date required." }
+        val ref = db.collection("holidays").add(
+            hashMapOf(
+                "title" to holiday.title.trim(),
+                "dateString" to holiday.dateString.trim(),
+                "factoryId" to holiday.factoryId,
+                "factoryName" to holiday.factoryName,
+                "shift" to holiday.shift,
+                "reason" to holiday.reason.trim(),
+                "mealAdjustmentRule" to holiday.mealAdjustmentRule.trim(),
+                "published" to true,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "HOLIDAY_PUBLISHED", "holidays", ref.id, "", "${holiday.title} on ${holiday.dateString}")
+        sendNotification("ALL", "Holiday Notice: ${holiday.title}", "${holiday.dateString} · ${holiday.reason}", "holiday")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- WALLET & REFERRALS ---
+    suspend fun adjustCustomerWallet(userId: String, type: String, amount: Double, title: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(amount > 0 && title.trim().length >= 3) { "Positive amount and reason required." }
+        val userRef = db.collection("users").document(userId)
+        val txRef = db.collection("wallet_transactions").document()
+        val auditRef = db.collection("admin_audit_logs").document()
+        db.runTransaction { tx ->
+            val snap = tx.get(userRef)
+            val prev = (snap.get("walletBalance") as? Number)?.toDouble() ?: 0.0
+            val next = if (type == "CREDIT") prev + amount else (prev - amount).coerceAtLeast(0.0)
+            tx.update(userRef, "walletBalance", next)
+            tx.set(
+                txRef,
+                hashMapOf(
+                    "userId" to userId,
+                    "type" to type,
+                    "amount" to amount,
+                    "title" to title.trim(),
+                    "referenceId" to "ADM-${admin.uid.take(6)}",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(auditRef, auditMap(admin, "WALLET_$type", "users", userId, "₹$prev", "₹$next", title.trim(), txRef.id))
+        }.await()
+        sendNotification(userId, "Wallet $type", "₹${"%.0f".format(amount)} — ${title.trim()}", "general")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun updateReferralStatus(refRecord: ReferralRecord, newStatus: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("referrals").document(refRecord.id).update("status", newStatus).await()
+        writeAudit(admin, "REFERRAL_$newStatus", "referrals", refRecord.id, refRecord.status, newStatus)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- REVIEWS & SUPPORT ---
+    suspend fun moderateReview(review: FoodReview, status: String, hidden: Boolean, adminReply: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("reviews").document(review.id).update(
+            mapOf("status" to status, "hidden" to hidden, "adminReply" to adminReply.trim(), "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        writeAudit(admin, "REVIEW_MODERATE", "reviews", review.id, "status=${review.status}, hidden=${review.hidden}", "status=$status, hidden=$hidden")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun resolveSupportTicket(ticket: SupportTicket, status: String, reply: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("support_tickets").document(ticket.id).update(
+            mapOf("status" to status, "adminReply" to reply.trim(), "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        writeAudit(admin, "SUPPORT_$status", "support_tickets", ticket.id, ticket.status, "$status: $reply")
+        sendNotification(ticket.userId, "Support Ticket $status", reply.ifBlank { "Your ticket status is now $status." }, "support")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- APP SETTINGS ---
+    suspend fun saveAppConfig(config: CustomerFeatureConfig, referralRate: Double): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(referralRate >= 0.0) { "Referral rate cannot be negative." }
+        db.collection("business_settings").document("app_config").set(
+            hashMapOf(
+                "appName" to config.appName.trim().ifBlank { "Balaji Tiffin" },
+                "bannerText" to config.bannerText.trim(),
+                "contactPhone" to config.contactPhone.trim(),
+                "whatsappNumber" to config.whatsappNumber.trim(),
+                "supportEmail" to config.supportEmail.trim(),
+                "upiId" to config.upiId.trim(),
+                "upiAccountName" to config.upiAccountName.trim(),
+                "paymentInstructions" to config.paymentInstructions.trim(),
+                "holidayRules" to config.holidayRules.trim(),
+                "subscriptionRules" to config.subscriptionRules.trim(),
+                "morningTiming" to config.morningTiming.trim(),
+                "eveningTiming" to config.eveningTiming.trim(),
+                "maxHolidayDaysPerMonth" to config.maxHolidayDaysPerMonth.coerceAtLeast(0),
+                "referralsEnabled" to config.referralsEnabled,
+                "walletEnabled" to config.walletEnabled,
+                "holidaysEnabled" to config.holidaysEnabled,
+                "reviewsEnabled" to config.reviewsEnabled,
+                "notificationsEnabled" to config.notificationsEnabled
+            )
+        ).await()
+        db.collection("business_settings").document("referral_config").set(
+            hashMapOf("commissionPerRenewal" to referralRate)
+        ).await()
+        writeAudit(
+            admin, "SETTINGS_UPDATED", "business_settings", "app_config", "",
+            "upi=${config.upiId}, refRate=$referralRate, flags=[hol=${config.holidaysEnabled},ref=${config.referralsEnabled},wal=${config.walletEnabled},rev=${config.reviewsEnabled}]"
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    companion object {
+        private const val TAG = "AdminRepository"
+
+        fun todayDateString(): String =
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        fun addDaysToToday(days: Int): String {
+            val cal = Calendar.getInstance()
+            cal.add(Calendar.DAY_OF_YEAR, days)
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+        }
+
+        fun addDaysToDate(dateStr: String, days: Int): String {
+            val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val cal = Calendar.getInstance()
+            runCatching { fmt.parse(dateStr) }.getOrNull()?.let { cal.time = it }
+            cal.add(Calendar.DAY_OF_YEAR, days)
+            return fmt.format(cal.time)
+        }
+
+        fun buildPaymentsCsv(payments: List<PaymentRecord>): String = buildString {
+            appendLine("ID,UserID,Plan,Amount,UTR,Type,Status,Receipt")
+            payments.forEach {
+                appendLine("${it.id},${it.userId},\"${it.planName}\",${it.amount},${it.utr},${it.type},${it.status},${it.receiptNumber}")
+            }
+        }
+
+        fun buildOrdersCsv(orders: List<DeliveryOrder>): String = buildString {
+            appendLine("ID,Date,Shift,Customer,Factory,Gate,Partner,Status")
+            orders.forEach {
+                appendLine("${it.id},${it.dateString},${it.shift},\"${it.customerName}\",\"${it.factory}\",\"${it.gate}\",\"${it.partnerName}\",${it.status}")
+            }
+        }
+    }
+}

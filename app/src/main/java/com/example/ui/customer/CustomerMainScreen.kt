@@ -1,269 +1,595 @@
 package com.example.ui.customer
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.data.Repository
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.*
 import com.example.ui.ai.AiAssistantScreen
-import kotlinx.coroutines.launch
+import com.example.ui.components.*
+import com.example.ui.theme.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class CustomerRoute {
+    HOME, SUBSCRIPTIONS, TODAY_TIFFIN, DELIVERY_HISTORY,
+    PROFILE, HOLIDAY, PAYMENTS, REFERRAL, REVIEWS,
+    SUPPORT, NOTIFICATIONS, MENU, MORE, AI_ASSISTANT
+}
+
 @Composable
 fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
-    var selectedTab by remember { mutableStateOf(0) }
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val vm: CustomerViewModel = viewModel(
+        key = "customer_$userId",
+        factory = CustomerViewModel.Factory(userId, context)
+    )
 
-    var utrInput by remember { mutableStateOf("") }
-    var amountInput by remember { mutableStateOf("2500") }
-    var paymentMessage by remember { mutableStateOf<String?>(null) }
-    var referralCode by remember { mutableStateOf("BALAJI-CUSTOMER") }
+    val profile by vm.profile.collectAsStateWithLifecycle()
+    val config by vm.featureConfig.collectAsStateWithLifecycle()
+    val referralRate by vm.referralRate.collectAsStateWithLifecycle()
+    val activePlans by vm.activePlans.collectAsStateWithLifecycle()
+    val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
+    val payments by vm.payments.collectAsStateWithLifecycle()
+    val deliveries by vm.deliveries.collectAsStateWithLifecycle()
+    val leaveRequests by vm.leaveRequests.collectAsStateWithLifecycle()
+    val supportTickets by vm.supportTickets.collectAsStateWithLifecycle()
+    val referrals by vm.referrals.collectAsStateWithLifecycle()
+    val walletTx by vm.walletTransactions.collectAsStateWithLifecycle()
+    val myReviews by vm.myReviews.collectAsStateWithLifecycle()
+    val announcements by vm.announcements.collectAsStateWithLifecycle()
+    val notifications by vm.notifications.collectAsStateWithLifecycle()
+    val menuItems by vm.menuItems.collectAsStateWithLifecycle()
+    val selectedPlan by vm.selectedPlan.collectAsStateWithLifecycle()
+    val isBusy by vm.isBusy.collectAsStateWithLifecycle()
+    val banner by vm.banner.collectAsStateWithLifecycle()
 
-    LaunchedEffect(userId) {
-        try {
-            val profile = Repository.fetchOrCreateUserProfile(context, userId, email, "")
-            referralCode = profile.referralCode.ifEmpty { "BALAJI-${userId.take(6).uppercase()}" }
-        } catch (e: Exception) {
-            // fallback
+    var route by remember { mutableStateOf(CustomerRoute.HOME) }
+    val activeSub = subscriptions.firstOrNull { it.status.equals("Active", true) }
+    val unreadCount = notifications.count { !it.isRead }
+
+    if (route != CustomerRoute.HOME) {
+        BackHandler {
+            route = if (route in listOf(
+                    CustomerRoute.DELIVERY_HISTORY, CustomerRoute.PROFILE,
+                    CustomerRoute.HOLIDAY, CustomerRoute.REFERRAL,
+                    CustomerRoute.REVIEWS, CustomerRoute.SUPPORT,
+                    CustomerRoute.NOTIFICATIONS, CustomerRoute.MENU,
+                    CustomerRoute.AI_ASSISTANT
+                )
+            ) CustomerRoute.MORE else CustomerRoute.HOME
         }
     }
 
+    val bottomItems = remember {
+        listOf(
+            NavTabItem("Home", Icons.Outlined.Storefront, Icons.Filled.Storefront, "cust_nav_home"),
+            NavTabItem("Today", Icons.Outlined.LunchDining, Icons.Filled.LunchDining, "cust_nav_today"),
+            NavTabItem("Plans", Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth, "cust_nav_plans"),
+            NavTabItem("Pay", Icons.Outlined.ReceiptLong, Icons.Filled.ReceiptLong, "cust_nav_pay"),
+            NavTabItem("More", Icons.Outlined.Menu, Icons.Filled.Menu, "cust_nav_more")
+        )
+    }
+
+    val bottomIndex = when (route) {
+        CustomerRoute.HOME -> 0
+        CustomerRoute.TODAY_TIFFIN -> 1
+        CustomerRoute.SUBSCRIPTIONS -> 2
+        CustomerRoute.PAYMENTS -> 3
+        else -> 4
+    }
+
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("🍛 Balaji Tiffin — Customer Portal") },
-                actions = {
-                    IconButton(onClick = onSignOut) {
-                        Icon(Icons.Default.ExitToApp, contentDescription = "Sign Out")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                    label = { Text("Home") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Restaurant, contentDescription = "Tiffin") },
-                    label = { Text("Tiffin") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Payment, contentDescription = "Payments") },
-                    label = { Text("Pay") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Share, contentDescription = "Referral") },
-                    label = { Text("Referral") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.Default.SmartToy, contentDescription = "AI") },
-                    label = { Text("AI") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 5,
-                    onClick = { selectedTab = 5 },
-                    icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                    label = { Text("Profile") }
+            if (route != CustomerRoute.AI_ASSISTANT) {
+                CleanRoleBottomBar(
+                    items = bottomItems,
+                    selectedIndex = bottomIndex,
+                    onSelect = { idx ->
+                        vm.clearBanner()
+                        route = when (idx) {
+                            0 -> CustomerRoute.HOME
+                            1 -> CustomerRoute.TODAY_TIFFIN
+                            2 -> CustomerRoute.SUBSCRIPTIONS
+                            3 -> CustomerRoute.PAYMENTS
+                            else -> CustomerRoute.MORE
+                        }
+                    }
                 )
             }
         }
     ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
-            when (selectedTab) {
-                0 -> CustomerHomeScreen()
-                1 -> CustomerTiffinScreen()
-                2 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("💳 Manual UPI Payment & UTR Submission", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Scan UPI QR or pay to: balajitiffin@upi", fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("After paying, enter UTR transaction reference below for Admin verification.")
-                        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding())
+        ) {
+            when (route) {
+                CustomerRoute.HOME -> CustomerDashboardHome(
+                    profile = profile,
+                    activeSub = activeSub,
+                    activePlans = activePlans,
+                    deliveries = deliveries,
+                    announcements = announcements,
+                    config = config,
+                    unreadCount = unreadCount,
+                    onOpenRoute = { vm.clearBanner(); route = it },
+                    onSelectPlan = { plan ->
+                        vm.selectPlan(plan)
+                        vm.clearBanner()
+                        route = CustomerRoute.PAYMENTS
+                    },
+                    onSignOut = onSignOut
+                )
+                CustomerRoute.SUBSCRIPTIONS -> CustomerSubscriptionsScreen(
+                    plans = activePlans,
+                    subscriptions = subscriptions,
+                    onBack = { route = CustomerRoute.HOME },
+                    onSelectPlanToPay = { plan ->
+                        vm.selectPlan(plan)
+                        route = CustomerRoute.PAYMENTS
                     }
-                    OutlinedTextField(
-                        value = amountInput,
-                        onValueChange = { amountInput = it },
-                        label = { Text("Amount (₹)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    OutlinedTextField(
-                        value = utrInput,
-                        onValueChange = { utrInput = it },
-                        label = { Text("UTR / Transaction Reference Number") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    Button(
-                        onClick = {
-                            if (utrInput.isBlank()) return@Button
-                            scope.launch {
-                                try {
-                                    Repository.createPayment(context, userId, amountInput.toDoubleOrNull() ?: 2500.0, utrInput)
-                                    paymentMessage = "UTR submitted successfully! Waiting for Admin approval."
-                                    utrInput = ""
-                                } catch (e: Exception) {
-                                    paymentMessage = "Failed: ${e.localizedMessage}"
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Submit Payment UTR")
-                    }
-                    if (paymentMessage != null) {
-                        Text(paymentMessage!!, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                    }
-                }
-                3 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("🎁 Customer Referral & Earning Rewards", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text("Your Unique Referral Code", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(text = referralCode, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text("💡 Share this code with friends, colleagues, or other customers. Earn commission on EVERY plan renewal automatically!")
-                        }
-                    }
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("📊 Referral Earnings Summary", fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("Total Referred Users: 3")
-                            Text("Total Renewals Credited: 5")
-                            Text("Total Commission Earned: ₹40 (₹8 / renewal)", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                4 -> AiAssistantScreen()
-                5 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("👤 Customer Profile", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Email: $email", style = MaterialTheme.typography.bodyLarge)
-                            Text("UID: $userId", style = MaterialTheme.typography.bodySmall)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("Role: Customer", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                            Text("Factory: Bagru Industrial Area, Gate 1")
-                        }
-                    }
-                    Button(onClick = onSignOut, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                        Text("Log Out")
-                    }
-                }
+                )
+                CustomerRoute.TODAY_TIFFIN -> CustomerTodayTiffinScreen(
+                    deliveries = deliveries,
+                    activeSub = activeSub,
+                    onBack = { route = CustomerRoute.HOME },
+                    onOpenHistory = { route = CustomerRoute.DELIVERY_HISTORY }
+                )
+                CustomerRoute.DELIVERY_HISTORY -> CustomerDeliveryHistoryScreen(
+                    deliveries = deliveries,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.PROFILE -> CustomerProfileEditScreen(
+                    profile = profile,
+                    email = email,
+                    userId = userId,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSave = vm::updateProfile,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.HOLIDAY -> CustomerHolidayScreen(
+                    config = config,
+                    requests = leaveRequests,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSubmit = vm::submitLeave,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.PAYMENTS -> CustomerPaymentsScreen(
+                    config = config,
+                    selectedPlan = selectedPlan,
+                    payments = payments,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onClearSelectedPlan = { vm.selectPlan(null); route = CustomerRoute.SUBSCRIPTIONS },
+                    onSubmitPayment = vm::submitPayment,
+                    onBack = { route = CustomerRoute.HOME }
+                )
+                CustomerRoute.REFERRAL -> CustomerReferralWalletScreen(
+                    profile = profile,
+                    config = config,
+                    commissionRate = referralRate,
+                    referrals = referrals,
+                    walletTx = walletTx,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onApplyCode = vm::applyReferralCode,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.REVIEWS -> CustomerReviewsScreen(
+                    config = config,
+                    reviews = myReviews,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSubmit = vm::submitReview,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.SUPPORT -> CustomerSupportScreen(
+                    tickets = supportTickets,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSubmit = vm::submitTicket,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.NOTIFICATIONS -> CustomerNotificationsScreen(
+                    notifications = notifications,
+                    announcements = announcements,
+                    onMarkRead = vm::markRead,
+                    onBack = { route = CustomerRoute.MORE }
+                )
+                CustomerRoute.MENU -> CustomerMenuFirestoreScreen(
+                    menuItems = menuItems,
+                    onBack = { route = CustomerRoute.HOME }
+                )
+                CustomerRoute.MORE -> CustomerMoreMenuScreen(
+                    profile = profile,
+                    email = email,
+                    config = config,
+                    unreadCount = unreadCount,
+                    onOpenRoute = { vm.clearBanner(); route = it },
+                    onSignOut = onSignOut
+                )
+                CustomerRoute.AI_ASSISTANT -> AiAssistantScreen(
+                    onBackClick = { route = CustomerRoute.MORE }
+                )
             }
         }
     }
 }
 
 @Composable
-fun CustomerHomeScreen() {
+private fun CustomerDashboardHome(
+    profile: UserProfile?,
+    activeSub: CustomerSubscription?,
+    activePlans: List<SubscriptionPlan>,
+    deliveries: List<DeliveryOrder>,
+    announcements: List<Announcement>,
+    config: CustomerFeatureConfig,
+    unreadCount: Int,
+    onOpenRoute: (CustomerRoute) -> Unit,
+    onSelectPlan: (SubscriptionPlan) -> Unit,
+    onSignOut: () -> Unit
+) {
+    val displayName = profile?.displayName?.ifBlank { "Customer" } ?: "Customer"
+    val remaining = activeSub?.remainingMeals ?: 0
+    val consumed = activeSub?.consumedMeals ?: 0
+    val completedDeliveries = deliveries.count { it.status.equals("Completed", true) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text("🌟 Welcome to Balaji Tiffin!", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Active Subscription: 30-Day Pure Veg Thali Plan")
-                Text("Remaining Meals: 24 / 30")
-                Text("Next Delivery: Today, Evening Shift (7:00 PM)")
+        RoleTopBar(
+            title = "",
+            actions = {
+                Box {
+                    IconButton(onClick = { onOpenRoute(CustomerRoute.NOTIFICATIONS) }) {
+                        Icon(Icons.Outlined.NotificationsNone, contentDescription = "Notifications")
+                    }
+                    if (unreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 8.dp)
+                                .size(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(UrgentOrange)
+                        )
+                    }
+                }
+                IconButton(onClick = { onOpenRoute(CustomerRoute.AI_ASSISTANT) }) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = "AI Assistant", tint = EmeraldPrimary)
+                }
+                IconButton(onClick = onSignOut) {
+                    Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "Logout")
+                }
             }
-        }
+        )
 
-        Text("📋 Today's Special Menu (Bagru Kitchen)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("• Shahi Paneer / Dal Makhani", fontWeight = FontWeight.SemiBold)
-                Text("• Butter Tawa Roti (4 pcs)")
-                Text("• Basmati Jeera Rice")
-                Text("• Fresh Salad & Raita")
-            }
-        }
-
-        Text("🚀 Quick Actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(onClick = { }, modifier = Modifier.weight(1f)) {
-                Text("Renew Plan")
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Balaji Tiffin", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Hi, $displayName · ${profile?.factoryName?.ifBlank { "Bagru Industrial Area" } ?: "Bagru"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = if (activeSub != null) "Active · ${activeSub.planName}" else "No active subscription yet",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (activeSub != null) EmeraldDarkText else UrgentOrange
+                )
             }
-            OutlinedButton(onClick = { }, modifier = Modifier.weight(1f)) {
-                Text("Apply Leave")
+            SolidEmeraldButton(
+                text = "+ Plans",
+                height = 44.dp,
+                onClick = { onOpenRoute(CustomerRoute.SUBSCRIPTIONS) },
+                modifier = Modifier.testTag("subscribe_pill_button")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        IconMetricStrip(
+            items = listOf(
+                MetricItem(Icons.Outlined.LunchDining, "$remaining", "Left"),
+                MetricItem(Icons.Outlined.CheckCircle, "$consumed", "Used"),
+                MetricItem(Icons.Outlined.LocalShipping, "$completedDeliveries", "Delivered"),
+                MetricItem(
+                    Icons.Outlined.AccountBalanceWallet,
+                    if (config.walletEnabled) "₹${(profile?.walletBalance ?: 0.0).toInt()}" else "Off",
+                    "Wallet"
+                ),
+                MetricItem(Icons.Outlined.Notifications, "$unreadCount", "Alerts", if (unreadCount > 0) UrgentOrange else null)
+            ),
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MenuShowcaseTile(
+                title = "Today's\nTiffin",
+                subtitle = "Code & QR",
+                icon = Icons.Outlined.QrCode2,
+                gradientColors = listOf(DeepForest, EmeraldDarkText),
+                darkOverlayText = true,
+                onClick = { onOpenRoute(CustomerRoute.TODAY_TIFFIN) }
+            )
+            MenuShowcaseTile(
+                title = "Menu",
+                subtitle = "Weekly",
+                icon = Icons.Outlined.MenuBook,
+                gradientColors = listOf(Color(0xFFE07A2F), Color(0xFFB35318)),
+                onClick = { onOpenRoute(CustomerRoute.MENU) }
+            )
+            if (config.holidaysEnabled) {
+                MenuShowcaseTile(
+                    title = "Holiday",
+                    subtitle = "Pause",
+                    icon = Icons.Outlined.EventBusy,
+                    gradientColors = listOf(Color(0xFF0F7B46), EmeraldPrimary),
+                    onClick = { onOpenRoute(CustomerRoute.HOLIDAY) }
+                )
+            }
+            if (config.referralsEnabled || config.walletEnabled) {
+                MenuShowcaseTile(
+                    title = "Rewards",
+                    subtitle = "Referral",
+                    icon = Icons.Outlined.CardGiftcard,
+                    gradientColors = listOf(Color(0xFF4C1D95), Color(0xFF6D28D9)),
+                    onClick = { onOpenRoute(CustomerRoute.REFERRAL) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            announcements.firstOrNull()?.let { ann ->
+                ForestPromoBanner(
+                    title = ann.title,
+                    actionText = ann.message,
+                    onActionClick = { onOpenRoute(CustomerRoute.NOTIFICATIONS) }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Available Plans", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "See all",
+                    color = EmeraldDarkText,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { onOpenRoute(CustomerRoute.SUBSCRIPTIONS) }
+                )
+            }
+
+            if (activePlans.isEmpty()) {
+                CustomerEmptyState(
+                    Icons.Outlined.RestaurantMenu,
+                    "No published plans right now",
+                    "Only Admin-enabled plans from Firestore appear here. Pull updates automatically once published."
+                )
+            } else {
+                activePlans.take(3).forEach { plan ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth(), onClick = { onSelectPlan(plan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VegBadge()
+                                    Text(plan.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    "${plan.durationDays} days · ${plan.shift}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedEmeraldPill(text = "₹${plan.price.toInt()}", onClick = { onSelectPlan(plan) })
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun CustomerMenuFirestoreScreen(
+    menuItems: List<DailyMenuItem>,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Weekly Menu", showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (menuItems.isEmpty()) {
+                CustomerEmptyState(
+                    Icons.Outlined.MenuBook,
+                    "Menu not published yet",
+                    "Daily Morning & Evening meal items configured by Admin will display here."
+                )
+            } else {
+                menuItems.sortedBy { it.sortOrder }.forEach { item ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SoftTag(item.dayLabel.ifBlank { "Today" }, TagMintBg, TagMintFg)
+                                Text(item.planCategory, style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                            }
+                            if (item.lunchItems.isNotBlank()) {
+                                Text("LUNCH: ${item.lunchItems}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (item.dinnerItems.isNotBlank()) {
+                                Text("DINNER: ${item.dinnerItems}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun CustomerTiffinScreen() {
+private fun CustomerMoreMenuScreen(
+    profile: UserProfile?,
+    email: String,
+    config: CustomerFeatureConfig,
+    unreadCount: Int,
+    onOpenRoute: (CustomerRoute) -> Unit,
+    onSignOut: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Text("🥗 Subscription & Tiffin Calendar", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Plan: 30-Day Monthly Thali (Both Shifts)", fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Status: Active & Delivered Daily")
-                Text("Delivered so far: 6 meals")
-                Text("Remaining: 24 meals")
+        RoleTopBar(title = "Customer Menu")
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth(), onClick = { onOpenRoute(CustomerRoute.PROFILE) }) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(DeepForest),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = profile?.displayName?.firstOrNull()?.uppercase() ?: email.firstOrNull()?.uppercase() ?: "B",
+                            color = EmeraldPrimary,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(profile?.displayName?.ifBlank { email } ?: email, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    SoftTag("Edit", TagMintBg, TagMintFg)
+                }
             }
+
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DetailNavigationRow(Icons.Outlined.Storefront, "Home", "Dashboard & active plans", { onOpenRoute(CustomerRoute.HOME) })
+                    DetailNavigationRow(Icons.Outlined.CalendarMonth, "My Subscription", "Active, Pending, Expired & Plans", { onOpenRoute(CustomerRoute.SUBSCRIPTIONS) })
+                    DetailNavigationRow(Icons.Outlined.LunchDining, "Today's Tiffin", "Daily delivery status & QR/Code", { onOpenRoute(CustomerRoute.TODAY_TIFFIN) })
+                    DetailNavigationRow(Icons.Outlined.History, "Delivery History", "All previous delivery records", { onOpenRoute(CustomerRoute.DELIVERY_HISTORY) })
+                    DetailNavigationRow(Icons.Outlined.PersonOutline, "My Profile", "Name, phone, address, factory & gate", { onOpenRoute(CustomerRoute.PROFILE) })
+                    if (config.holidaysEnabled) {
+                        DetailNavigationRow(Icons.Outlined.EventBusy, "Holiday / Pause", "Request pause & view rules", { onOpenRoute(CustomerRoute.HOLIDAY) })
+                    }
+                    DetailNavigationRow(Icons.Outlined.ReceiptLong, "Payments", "UPI instructions, UTR & receipts", { onOpenRoute(CustomerRoute.PAYMENTS) })
+                    if (config.referralsEnabled || config.walletEnabled) {
+                        DetailNavigationRow(Icons.Outlined.CardGiftcard, "Referral & Rewards", "Code, wallet balance & history", { onOpenRoute(CustomerRoute.REFERRAL) })
+                    }
+                    if (config.reviewsEnabled) {
+                        DetailNavigationRow(Icons.Outlined.RateReview, "Reviews", "Rate food & service", { onOpenRoute(CustomerRoute.REVIEWS) })
+                    }
+                    DetailNavigationRow(Icons.Outlined.SupportAgent, "Help & Support", "Complaints & Admin replies", { onOpenRoute(CustomerRoute.SUPPORT) })
+                    DetailNavigationRow(
+                        Icons.Outlined.NotificationsNone,
+                        "Notifications",
+                        if (unreadCount > 0) "$unreadCount unread alerts" else "Announcements & updates",
+                        { onOpenRoute(CustomerRoute.NOTIFICATIONS) }
+                    )
+                    DetailNavigationRow(Icons.Outlined.AutoAwesome, "AI Assistant", "Ask in Hindi or English", { onOpenRoute(CustomerRoute.AI_ASSISTANT) }, showDivider = false)
+                }
+            }
+
+            SolidEmeraldButton(
+                text = "Logout",
+                icon = Icons.AutoMirrored.Outlined.Logout,
+                containerColor = ErrorRed,
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().testTag("customer_logout_button")
+            )
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

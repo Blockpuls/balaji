@@ -1,60 +1,332 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     function isAuthenticated() {
       return request.auth != null;
     }
-    
-    function isSuperAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'vijaykumawat772787@gmail.com' ||
-        request.auth.token.email == 'vijaykumawat3666@gmail.com' ||
-        request.auth.token.email == 'theprinthous3666@gmail.com' ||
-        resource.data.role == 'super_admin'
-      );
-    }
-    
-    match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
-      allow delete: if isSuperAdmin();
-    }
-    
-    match /subscriptions/{subId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
-    }
-    
-    match /delivery_orders/{orderId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
-    }
-    
-    match /payments/{paymentId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
+
+    // ONLY these 3 verified Google accounts are authorized Super Admins.
+    // Never grant Admin privileges solely from mutable user profile fields.
+    function isPermanentSuperAdminEmail() {
+      return isAuthenticated() &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email.lower() == 'vijaykumawat772787@gmail.com' ||
+          request.auth.token.email.lower() == 'vijaykumawat3666@gmail.com' ||
+          request.auth.token.email.lower() == 'theprinthous3666@gmail.com'
+        );
     }
 
+    function isSuperAdmin() {
+      return isPermanentSuperAdminEmail();
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAccountActive() {
+      return isAuthenticated() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'Active') == 'Active'
+      );
+    }
+
+    function isDeliveryPartner() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'delivery_partner';
+    }
+
+    function isActiveDeliveryPartner() {
+      return isDeliveryPartner() &&
+        isAccountActive() &&
+        (
+          !exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.status == 'Active'
+        );
+    }
+
+    // Users: Owner reads/updates ONLY permitted personal fields; NEVER role/walletBalance/accountStatus.
+    // Super Admin can manage accounts, but cannot escalate arbitrary accounts to super_admin.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isSuperAdmin();
+      allow create: if (
+        isSuperAdmin() &&
+        request.resource.data.role in ['customer', 'delivery_partner']
+      ) || (
+        isOwner(userId) &&
+        request.resource.data.role == (isPermanentSuperAdminEmail() ? 'super_admin' : 'customer') &&
+        request.resource.data.get('accountStatus', 'Active') == 'Active' &&
+        (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0)
+      );
+      allow update: if (
+        isSuperAdmin() &&
+        (
+          request.resource.data.role == resource.data.role ||
+          request.resource.data.role in ['customer', 'delivery_partner']
+        )
+      ) || (
+        isOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'phone', 'address', 'photoUrl', 'factoryName', 'factoryGate', 'referralCode', 'referredBy'
+        ]) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.get('accountStatus', 'Active') == resource.data.get('accountStatus', 'Active') &&
+        request.resource.data.get('walletBalance', 0) == resource.data.get('walletBalance', 0) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['referredBy']) ||
+          resource.data.get('referredBy', '') == ''
+        ) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralCode']) ||
+          resource.data.get('referralCode', '') == ''
+        )
+      );
+      allow delete: if false;
+    }
+
+    // Delivery Partner records: Read own; update ONLY personal profile or hashed PIN (when enabled).
+    match /delivery_partners/{partnerId} {
+      allow read: if isOwner(partnerId) || isSuperAdmin();
+      allow create, update: if isSuperAdmin() || (
+        isOwner(partnerId) &&
+        isDeliveryPartner() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'phone', 'photoUrl', 'shiftPinHash', 'updatedAt'
+        ]) &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.get('assignedFactoryId', '') == resource.data.get('assignedFactoryId', '') &&
+        request.resource.data.get('perDeliveryRate', 0) == resource.data.get('perDeliveryRate', 0) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['shiftPinHash']) ||
+          resource.data.get('shiftPinEnabled', false) == true
+        )
+      );
+      allow delete: if false;
+    }
+
+    // Factories: Authenticated read; Super Admin create/update/delete.
+    match /factories/{factoryId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Admin-controlled configurations & catalogs
+    match /business_settings/{docId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    match /tiffin_plans/{planId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    match /menu/{menuId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    match /announcements/{annId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    match /holidays/{holidayId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    // Subscriptions: Customer reads own; Admin manages (no hard deletes).
+    match /subscriptions/{subId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Payments: Active Customer submits Pending only; Admin approves/rejects/adds manual/refunds; NO deletes ever.
+    match /payments/{paymentId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
+        isAccountActive() &&
+        !isDeliveryPartner() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount > 0 &&
+        request.resource.data.utr is string &&
+        request.resource.data.utr.size() >= 4
+      );
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Deliveries: Customer reads own; ACTIVE assigned Partner reads & completes only eligible orders; Admin manages (no deletes).
+    match /delivery_orders/{orderId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.customerId == request.auth.uid ||
+          (isActiveDeliveryPartner() && resource.data.assignedPartnerId == request.auth.uid)
+        )
+      );
+      allow create: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        resource.data.assignedPartnerId == request.auth.uid &&
+        resource.data.status != 'Completed' &&
+        resource.data.get('subscriptionActive', true) == true &&
+        resource.data.get('holidayApproved', false) == false &&
+        resource.data.get('codeExpired', false) == false &&
+        request.resource.data.customerId == resource.data.customerId &&
+        request.resource.data.assignedPartnerId == resource.data.assignedPartnerId &&
+        request.resource.data.shift == resource.data.shift &&
+        request.resource.data.get('factoryId', '') == resource.data.get('factoryId', '') &&
+        request.resource.data.dateString == resource.data.dateString &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'completedAt'
+        ])
+      );
+      allow delete: if false;
+    }
+
+    // Verification Logs: Strictly immutable audit trail — NO updates or deletes by anyone.
+    match /delivery_verification_logs/{logId} {
+      allow read: if isSuperAdmin() || (isDeliveryPartner() && resource.data.partnerId == request.auth.uid);
+      allow create: if isDeliveryPartner() &&
+        request.resource.data.partnerId == request.auth.uid &&
+        request.resource.data.result in ['SUCCESS', 'FAILED'];
+      allow update, delete: if false;
+    }
+
+    // Admin Audit Logs: Strictly immutable — only the 3 authorized Super Admins can read/append.
+    match /admin_audit_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin() &&
+        request.resource.data.adminUid == request.auth.uid &&
+        request.resource.data.actionType is string;
+      allow update, delete: if false;
+    }
+
+    // Factory Requests: Active partner submits Pending & reads own; Admin manages.
+    match /factory_requests/{reqId} {
+      allow read: if isSuperAdmin() || (isDeliveryPartner() && resource.data.partnerId == request.auth.uid);
+      allow create: if isActiveDeliveryPartner() &&
+        request.resource.data.partnerId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.description is string &&
+        request.resource.data.description.size() >= 4;
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Partner Earnings & Payouts: Read own ONLY; Admin writes only; NO deletes.
+    match /partner_earnings/{earningId} {
+      allow read: if isSuperAdmin() || (isDeliveryPartner() && resource.data.partnerId == request.auth.uid);
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /partner_payouts/{payoutId} {
+      allow read: if isSuperAdmin() || (isDeliveryPartner() && resource.data.partnerId == request.auth.uid);
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Leave / Holiday requests
+    match /leave_requests/{leaveId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isAccountActive() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.startDate is string &&
+        request.resource.data.startDate.size() > 0;
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Support tickets (shared by Customer & Delivery Partner)
+    match /support_tickets/{ticketId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isAccountActive() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.description is string &&
+        request.resource.data.description.size() >= 4;
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Referrals & Wallet transactions (immutable ledger: no hard deletes)
+    match /referrals/{refId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.referrerId == request.auth.uid);
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /wallet_transactions/{txId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Reviews: Preserve original records (no deletes); Admin replies/hides/restores.
+    match /reviews/{revId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.userId == request.auth.uid ||
+          (resource.data.status == 'Approved' && resource.data.get('hidden', false) == false)
+        )
+      );
+      allow create: if isAuthenticated() &&
+        isAccountActive() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.rating is number &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5 &&
+        request.resource.data.status == 'Pending';
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5 &&
+        request.resource.data.status == 'Pending'
+      );
+      allow delete: if false;
+    }
+
+    // Notifications: own, broadcast "ALL", or role-authorized "PARTNERS"
+    match /notifications/{notifId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.userId == 'ALL' ||
+          (isDeliveryPartner() && resource.data.userId == 'PARTNERS')
+        )
+      );
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+      );
+      allow create, delete: if isSuperAdmin();
+    }
+
+    // Admin-only ERP collections
     match /kitchen_production/{prodId} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if isSuperAdmin();
     }
 
     match /inventory/{itemId} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if isSuperAdmin();
     }
 
     match /expenses/{expId} {
-      allow read, write: if isAuthenticated();
-    }
-
-    match /reviews/{revId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
-    }
-
-    match /support_tickets/{ticketId} {
-      allow read, write: if isAuthenticated();
+      allow read, write: if isSuperAdmin();
     }
   }
 }

@@ -1,255 +1,376 @@
 package com.example.ui.admin
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.Repository
 import com.example.ui.ai.AiAssistantScreen
-import kotlinx.coroutines.launch
+import com.example.ui.components.*
+import com.example.ui.customer.CustomerEmptyState
+import com.example.ui.theme.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+enum class AdminRoute {
+    DASHBOARD,
+    CUSTOMERS,
+    PARTNERS,
+    FACTORIES,
+    PLANS,
+    SUBSCRIPTIONS,
+    PAYMENTS,
+    DELIVERIES,
+    FOOD_MENU,
+    HOLIDAYS,
+    REFERRALS,
+    REVIEWS,
+    SUPPORT,
+    REPORTS,
+    SETTINGS,
+    AUDIT_LOGS,
+    MORE,
+    PREVIEW_CUSTOMER,
+    PREVIEW_PARTNER
+}
+
 @Composable
 fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
-    var selectedTab by remember { mutableStateOf(0) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var targetUserUid by remember { mutableStateOf("") }
-    var conversionMsg by remember { mutableStateOf<String?>(null) }
-    var commissionInput by remember { mutableStateOf("8.0") }
-    var commissionStatus by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        try {
-            val currentRate = Repository.getReferralSettings(context)
-            commissionInput = currentRate.toString()
-        } catch (e: Exception) {
-            // fallback
+    // Defense-in-depth guard: reject unauthorized access even if navigated directly
+    if (!Repository.SUPER_ADMIN_EMAILS.contains(email.trim().lowercase())) {
+        Column(
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            CustomerEmptyState(
+                icon = Icons.Outlined.Block,
+                title = "Access Denied",
+                subtitle = "This account is not authorized for the Super Admin console."
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            SolidEmeraldButton("Sign Out", onClick = onSignOut, containerColor = ErrorRed, modifier = Modifier.fillMaxWidth())
         }
+        return
+    }
+
+    val context = LocalContext.current
+    val vm: AdminViewModel = viewModel(
+        key = "admin_$userId",
+        factory = AdminViewModel.Factory(context)
+    )
+
+    val users by vm.users.collectAsStateWithLifecycle()
+    val partners by vm.partners.collectAsStateWithLifecycle()
+    val factories by vm.factories.collectAsStateWithLifecycle()
+    val plans by vm.plans.collectAsStateWithLifecycle()
+    val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
+    val payments by vm.payments.collectAsStateWithLifecycle()
+    val deliveries by vm.deliveries.collectAsStateWithLifecycle()
+    val verificationLogs by vm.verificationLogs.collectAsStateWithLifecycle()
+    val factoryRequests by vm.factoryRequests.collectAsStateWithLifecycle()
+    val partnerEarnings by vm.partnerEarnings.collectAsStateWithLifecycle()
+    val partnerPayouts by vm.partnerPayouts.collectAsStateWithLifecycle()
+    val menuItems by vm.menuItems.collectAsStateWithLifecycle()
+    val leaveRequests by vm.leaveRequests.collectAsStateWithLifecycle()
+    val holidays by vm.holidays.collectAsStateWithLifecycle()
+    val referrals by vm.referrals.collectAsStateWithLifecycle()
+    val walletTx by vm.walletTransactions.collectAsStateWithLifecycle()
+    val reviews by vm.reviews.collectAsStateWithLifecycle()
+    val tickets by vm.supportTickets.collectAsStateWithLifecycle()
+    val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
+    val featureConfig by vm.featureConfig.collectAsStateWithLifecycle()
+    val referralRate by vm.referralRate.collectAsStateWithLifecycle()
+    val isBusy by vm.isBusy.collectAsStateWithLifecycle()
+    val banner by vm.banner.collectAsStateWithLifecycle()
+
+    var currentRoute by remember { mutableStateOf(AdminRoute.DASHBOARD) }
+    var showAiScreen by remember { mutableStateOf(false) }
+
+    if (showAiScreen) {
+        BackHandler { showAiScreen = false }
+        AiAssistantScreen(onBackClick = { showAiScreen = false })
+        return
+    }
+
+    if (currentRoute != AdminRoute.DASHBOARD) {
+        BackHandler { currentRoute = AdminRoute.DASHBOARD }
+    }
+
+    val navItems = remember {
+        listOf(
+            NavTabItem("ERP", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, "admin_nav_erp"),
+            NavTabItem("Users", Icons.Outlined.Groups, Icons.Filled.Groups, "admin_nav_users"),
+            NavTabItem("Payments", Icons.Outlined.Payments, Icons.Filled.Payments, "admin_nav_payments"),
+            NavTabItem("Orders", Icons.Outlined.LocalShipping, Icons.Filled.LocalShipping, "admin_nav_orders"),
+            NavTabItem("More", Icons.Outlined.GridView, Icons.Filled.GridView, "admin_nav_more")
+        )
+    }
+    val selectedIdx = when (currentRoute) {
+        AdminRoute.DASHBOARD -> 0
+        AdminRoute.CUSTOMERS -> 1
+        AdminRoute.PAYMENTS -> 2
+        AdminRoute.DELIVERIES -> 3
+        else -> 4
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("👑 Balaji Tiffin — Super Admin ERP") },
-                actions = {
-                    IconButton(onClick = onSignOut) {
-                        Icon(Icons.Default.ExitToApp, contentDescription = "Sign Out")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Dashboard, contentDescription = "Dashboard") },
-                    label = { Text("ERP") }
+            CleanRoleBottomBar(
+                items = navItems,
+                selectedIndex = selectedIdx,
+                onSelect = { idx ->
+                    vm.clearBanner()
+                    currentRoute = when (idx) {
+                        0 -> AdminRoute.DASHBOARD
+                        1 -> AdminRoute.CUSTOMERS
+                        2 -> AdminRoute.PAYMENTS
+                        3 -> AdminRoute.DELIVERIES
+                        else -> AdminRoute.MORE
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+            when (currentRoute) {
+                AdminRoute.DASHBOARD -> AdminDashboardScreen(
+                    users = users,
+                    partners = partners,
+                    factories = factories,
+                    subscriptions = subscriptions,
+                    payments = payments,
+                    deliveries = deliveries,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onOpenRoute = { vm.clearBanner(); currentRoute = it },
+                    onOpenPreview = { mode -> currentRoute = if (mode == "customer") AdminRoute.PREVIEW_CUSTOMER else AdminRoute.PREVIEW_PARTNER },
+                    onOpenAi = { showAiScreen = true },
+                    onSignOut = onSignOut
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.People, contentDescription = "Roles") },
-                    label = { Text("Convert") }
+                AdminRoute.CUSTOMERS -> AdminCustomersScreen(
+                    users = users,
+                    factories = factories,
+                    subscriptions = subscriptions,
+                    payments = payments,
+                    deliveries = deliveries,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onUpdateCustomer = { u, name, phone, addr, fac, gate, status, reason ->
+                        vm.updateCustomer(u.uid, name, phone, addr, fac, gate, status, u.accountStatus, reason)
+                    },
+                    onConvertRole = { u, newRole -> vm.convertRole(u.uid, u.email, newRole, u.role) },
+                    onBack = { currentRoute = AdminRoute.DASHBOARD }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Share, contentDescription = "Referrals") },
-                    label = { Text("Referral") }
+                AdminRoute.PARTNERS -> AdminPartnersScreen(
+                    users = users,
+                    partners = partners,
+                    factories = factories,
+                    factoryRequests = factoryRequests,
+                    earnings = partnerEarnings,
+                    payouts = partnerPayouts,
+                    deliveries = deliveries,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onUpdatePartner = { pid, status, fac, routes, rate, pinEn, prev ->
+                        vm.updatePartner(pid, status, fac, routes, rate, pinEn, prev)
+                    },
+                    onResetPin = vm::resetPartnerPin,
+                    onAddEarning = vm::addPartnerEarning,
+                    onAddPayout = vm::addPartnerPayout,
+                    onResolveRequest = vm::resolveFactoryRequest,
+                    onBack = { currentRoute = AdminRoute.MORE }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.CheckCircle, contentDescription = "Payments") },
-                    label = { Text("Approvals") }
+                AdminRoute.FACTORIES -> AdminFactoriesScreen(
+                    factories = factories,
+                    users = users,
+                    partners = partners,
+                    deliveries = deliveries,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSaveFactory = vm::saveFactory,
+                    onDeleteFactory = vm::deleteFactory,
+                    onBack = { currentRoute = AdminRoute.MORE }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.Default.SmartToy, contentDescription = "AI") },
-                    label = { Text("AI") }
+                AdminRoute.PLANS -> AdminPlansScreen(
+                    plans = plans,
+                    subscriptions = subscriptions,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSavePlan = vm::savePlan,
+                    onBack = { currentRoute = AdminRoute.MORE }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 5,
-                    onClick = { selectedTab = 5 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") }
+                AdminRoute.SUBSCRIPTIONS -> AdminSubscriptionsScreen(
+                    users = users,
+                    plans = plans,
+                    subscriptions = subscriptions,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onCreateManual = vm::createManualSubscription,
+                    onUpdateSubscription = vm::updateSubscription,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.PAYMENTS -> AdminPaymentsScreen(
+                    users = users,
+                    payments = payments,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onApprove = vm::approvePayment,
+                    onReject = vm::rejectPayment,
+                    onRefund = vm::refundPayment,
+                    onAddManual = vm::addManualPayment,
+                    onBack = { currentRoute = AdminRoute.DASHBOARD }
+                )
+                AdminRoute.DELIVERIES -> AdminDeliveriesScreen(
+                    deliveries = deliveries,
+                    logs = verificationLogs,
+                    partners = partners,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onCorrectDelivery = vm::correctDelivery,
+                    onBack = { currentRoute = AdminRoute.DASHBOARD }
+                )
+                AdminRoute.FOOD_MENU -> AdminMenuScreen(
+                    menuItems = menuItems,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSaveMenu = vm::saveMenuItem,
+                    onPublishAnnouncement = vm::publishAnnouncement,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.HOLIDAYS -> AdminHolidaysScreen(
+                    leaveRequests = leaveRequests,
+                    holidays = holidays,
+                    users = users,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onResolveLeave = vm::resolveLeave,
+                    onPublishHoliday = vm::publishCommonHoliday,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.REFERRALS -> AdminReferralsWalletScreen(
+                    referrals = referrals,
+                    walletTx = walletTx,
+                    users = users,
+                    referralRate = referralRate,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onUpdateReferral = vm::updateReferralStatus,
+                    onAdjustWallet = vm::adjustWallet,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.REVIEWS -> AdminReviewsScreen(
+                    reviews = reviews,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onModerate = vm::moderateReview,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.SUPPORT -> AdminSupportScreen(
+                    tickets = tickets,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onResolve = vm::resolveTicket,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.REPORTS -> AdminReportsScreen(
+                    payments = payments,
+                    deliveries = deliveries,
+                    earnings = partnerEarnings,
+                    referrals = referrals,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.SETTINGS -> AdminSettingsScreen(
+                    config = featureConfig,
+                    referralRate = referralRate,
+                    email = email,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSaveConfig = vm::saveAppConfig,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.AUDIT_LOGS -> AdminAuditLogsScreen(
+                    logs = auditLogs,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.PREVIEW_CUSTOMER -> AdminRolePreviewScreen(
+                    mode = "customer",
+                    plans = plans,
+                    menuItems = menuItems,
+                    deliveries = deliveries,
+                    onBack = { currentRoute = AdminRoute.DASHBOARD }
+                )
+                AdminRoute.PREVIEW_PARTNER -> AdminRolePreviewScreen(
+                    mode = "partner",
+                    plans = plans,
+                    menuItems = menuItems,
+                    deliveries = deliveries,
+                    onBack = { currentRoute = AdminRoute.DASHBOARD }
+                )
+                AdminRoute.MORE -> AdminMoreMenuScreen(
+                    pendingRequests = factoryRequests.count { it.status == "Pending" },
+                    pendingTickets = tickets.count { it.status == "Pending" },
+                    pendingHolidays = leaveRequests.count { it.status == "Pending" },
+                    onOpenRoute = { vm.clearBanner(); currentRoute = it },
+                    onOpenAi = { showAiScreen = true },
+                    onSignOut = onSignOut
                 )
             }
         }
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
-            when (selectedTab) {
-                0 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("📊 Central Kitchen & Business ERP Dashboard", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Card(modifier = Modifier.weight(1f)) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text("Morning Meals", style = MaterialTheme.typography.bodySmall)
-                                Text("480", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        Card(modifier = Modifier.weight(1f)) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text("Evening Meals", style = MaterialTheme.typography.bodySmall)
-                                Text("520", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Total Active Customers: 1,000", fontWeight = FontWeight.Bold)
-                            Text("Active Delivery Partners: 15")
-                            Text("Pending UTR Approvals: 3")
-                            Text("Monthly Gross Revenue: ₹7,50,000")
-                        }
-                    }
-                }
-                1 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("🔄 Dynamic User Role Conversion System", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Convert any customer into a Delivery Partner or vice versa without losing account history.")
-                    OutlinedTextField(
-                        value = targetUserUid,
-                        onValueChange = { targetUserUid = it },
-                        label = { Text("Customer UID / Email") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    Button(
-                        onClick = {
-                            if (targetUserUid.isBlank()) return@Button
-                            scope.launch {
-                                try {
-                                    Repository.updateUserRole(context, targetUserUid, "delivery_partner")
-                                    conversionMsg = "Successfully converted user $targetUserUid to Delivery Partner!"
-                                    targetUserUid = ""
-                                } catch (e: Exception) {
-                                    conversionMsg = "Error: ${e.localizedMessage}"
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Convert to Delivery Partner")
-                    }
-                    if (conversionMsg != null) {
-                        Text(conversionMsg!!, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                2 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("🤝 Referral Program & Renewal Commission Control", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Configure Referral Commission Rate", fontWeight = FontWeight.Bold)
-                            Text("Set the cash bonus credited to Customers and Delivery Partners on EVERY successful plan renewal.")
-                            Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = commissionInput,
-                                onValueChange = { commissionInput = it },
-                                label = { Text("Commission Amount per Renewal (₹)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = {
-                                    val rate = commissionInput.toDoubleOrNull() ?: 8.0
-                                    scope.launch {
-                                        try {
-                                            Repository.updateReferralSettings(context, rate)
-                                            commissionStatus = "✅ Referral commission updated successfully to ₹$rate per renewal!"
-                                        } catch (e: Exception) {
-                                            commissionStatus = "❌ Failed: ${e.localizedMessage}"
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Save Referral Settings")
-                            }
-                            if (commissionStatus != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(commissionStatus!!, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-                3 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("✅ UPI Payment UTR Approvals", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("User: customer@test.com", fontWeight = FontWeight.Bold)
-                            Text("Amount: ₹2,500 • UTR: 4291839210")
-                            Text("Status: Pending Verification", color = MaterialTheme.colorScheme.error)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { }) { Text("Approve") }
-                                OutlinedButton(onClick = { }) { Text("Reject") }
-                            }
-                        }
-                    }
-                }
-                4 -> AiAssistantScreen()
-                5 -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("⚙️ Business Settings & Admin Profile", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Super Admin Email: $email")
-                            Text("Kitchen Location: Bagru Industrial Area, Jaipur, Rajasthan")
-                            Text("Permanent Admin Access: SECURED")
-                        }
-                    }
-                    Button(onClick = onSignOut, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                        Text("Log Out")
-                    }
+    }
+}
+
+@Composable
+private fun AdminMoreMenuScreen(
+    pendingRequests: Int,
+    pendingTickets: Int,
+    pendingHolidays: Int,
+    onOpenRoute: (AdminRoute) -> Unit,
+    onOpenAi: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        RoleTopBar(title = "All Admin Menus")
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DetailNavigationRow(Icons.Outlined.DeliveryDining, "Delivery Partners", if (pendingRequests > 0) "$pendingRequests factory req pending" else "Assignments, earnings & PIN", { onOpenRoute(AdminRoute.PARTNERS) })
+                    DetailNavigationRow(Icons.Outlined.Factory, "Factories", "Create, edit & safe delete", { onOpenRoute(AdminRoute.FACTORIES) })
+                    DetailNavigationRow(Icons.Outlined.RestaurantMenu, "Plans", "Tiffin plans & pricing", { onOpenRoute(AdminRoute.PLANS) })
+                    DetailNavigationRow(Icons.Outlined.CardMembership, "Subscriptions", "Manual create, extend & cancel", { onOpenRoute(AdminRoute.SUBSCRIPTIONS) })
+                    DetailNavigationRow(Icons.Outlined.MenuBook, "Food Menu", "Daily & special menus", { onOpenRoute(AdminRoute.FOOD_MENU) })
+                    DetailNavigationRow(Icons.Outlined.EventBusy, "Holidays", if (pendingHolidays > 0) "$pendingHolidays leave req pending" else "Requests & common notices", { onOpenRoute(AdminRoute.HOLIDAYS) }, showDivider = false)
                 }
             }
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DetailNavigationRow(Icons.Outlined.CardGiftcard, "Referrals & Rewards", "Wallet adjustments & credits", { onOpenRoute(AdminRoute.REFERRALS) })
+                    DetailNavigationRow(Icons.Outlined.Reviews, "Reviews", "Reply, hide & restore", { onOpenRoute(AdminRoute.REVIEWS) })
+                    DetailNavigationRow(Icons.Outlined.SupportAgent, "Support Tickets", if (pendingTickets > 0) "$pendingTickets pending tickets" else "Customer & Partner support", { onOpenRoute(AdminRoute.SUPPORT) })
+                    DetailNavigationRow(Icons.Outlined.Assessment, "Reports & Finance", "Daily/Weekly/Monthly CSV", { onOpenRoute(AdminRoute.REPORTS) })
+                    DetailNavigationRow(Icons.Outlined.Settings, "App Settings", "UPI, flags & referral rate", { onOpenRoute(AdminRoute.SETTINGS) })
+                    DetailNavigationRow(Icons.Outlined.History, "Audit Logs", "Immutable Admin history", { onOpenRoute(AdminRoute.AUDIT_LOGS) })
+                    DetailNavigationRow(Icons.Outlined.AutoAwesome, "Admin AI Assistant", "Query business status", onOpenAi, showDivider = false)
+                }
+            }
+            SolidEmeraldButton(text = "Log Out", icon = Icons.AutoMirrored.Outlined.Logout, containerColor = ErrorRed, onClick = onSignOut, modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

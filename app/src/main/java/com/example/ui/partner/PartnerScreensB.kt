@@ -1,0 +1,736 @@
+package com.example.ui.partner
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.data.*
+import com.example.ui.components.*
+import com.example.ui.customer.ActionBanner
+import com.example.ui.customer.CustomerEmptyState
+import com.example.ui.customer.CustomerFeedbackBanner
+import com.example.ui.customer.StatusChip
+import com.example.ui.theme.*
+
+@Composable
+fun PartnerFilteredOrdersScreen(
+    title: String,
+    orders: List<DeliveryOrder>,
+    isCompletedFilter: Boolean,
+    isActivePartner: Boolean,
+    onVerifyOrder: (DeliveryOrder) -> Unit,
+    onBack: () -> Unit
+) {
+    val filtered = remember(orders, isCompletedFilter) {
+        orders.filter { it.status.equals("Completed", true) == isCompletedFilter }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = title, showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (filtered.isEmpty()) {
+                CustomerEmptyState(
+                    icon = if (isCompletedFilter) Icons.Outlined.TaskAlt else Icons.Outlined.PendingActions,
+                    title = "No ${title.lowercase()}",
+                    subtitle = "Records synced from Firestore will appear here."
+                )
+            } else {
+                filtered.forEach { order ->
+                    PartnerOrderCard(
+                        order = order,
+                        isActivePartner = isActivePartner,
+                        showVerifyAction = !isCompletedFilter,
+                        onVerifyClick = { onVerifyOrder(order) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerHistoryScreen(
+    orders: List<DeliveryOrder>,
+    logs: List<VerificationLog>,
+    onBack: () -> Unit
+) {
+    var tab by remember { mutableStateOf(0) }
+    val historyOrders = remember(orders) {
+        orders.sortedByDescending { it.completedAt ?: it.date }
+    }
+    val sortedLogs = remember(logs) {
+        logs.sortedByDescending { it.createdAt }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Delivery History", showBack = true, onBackClick = onBack)
+        UnderlinedTabStrip(
+            tabs = listOf("Orders (${historyOrders.size})", "Audit Logs (${sortedLogs.size})"),
+            selectedIndex = tab,
+            onTabSelected = { tab = it }
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (tab == 0) {
+                if (historyOrders.isEmpty()) {
+                    CustomerEmptyState(
+                        icon = Icons.Outlined.History,
+                        title = "No delivery history yet",
+                        subtitle = "Past completed and assigned deliveries will appear here."
+                    )
+                } else {
+                    historyOrders.forEach { order ->
+                        PartnerOrderCard(order = order, isActivePartner = false, showVerifyAction = false, onVerifyClick = {})
+                    }
+                }
+            } else {
+                if (sortedLogs.isEmpty()) {
+                    CustomerEmptyState(
+                        icon = Icons.Outlined.FactCheck,
+                        title = "No verification attempts logged",
+                        subtitle = "Every verification attempt is recorded immutably for audit."
+                    )
+                } else {
+                    sortedLogs.forEach { log ->
+                        HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "Order ${log.deliveryOrderId.take(8).ifBlank { "-" }}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    SoftTag(
+                                        text = log.result,
+                                        backgroundColor = if (log.result == "SUCCESS") TagMintBg else ErrorRedSoft,
+                                        contentColor = if (log.result == "SUCCESS") TagMintFg else ErrorRed
+                                    )
+                                }
+                                Text("${log.shift.ifBlank { "-" }} · ${log.dateString}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (log.failureReason.isNotBlank()) {
+                                    Text(log.failureReason, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                                }
+                                Text(CustomerRepository.formatShortDate(log.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerFactoryRequestsScreen(
+    requests: List<FactoryRequest>,
+    isActivePartner: Boolean,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onSubmit: (requestType: String, qty: Int, description: String) -> Unit,
+    onBack: () -> Unit
+) {
+    val types = listOf("Tiffin Quantity", "Insufficient Meal", "Delivery Issue", "Operational Issue")
+    var selectedType by remember { mutableStateOf(types.first()) }
+    var qtyText by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Factory Requests", showBack = true, onBackClick = onBack)
+        CustomerFeedbackBanner(banner, onDismissBanner)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Submit New Request", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        types.take(2).forEach { t ->
+                            FilterChip(selected = selectedType == t, onClick = { selectedType = t }, label = { Text(t) })
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        types.drop(2).forEach { t ->
+                            FilterChip(selected = selectedType == t, onClick = { selectedType = t }, label = { Text(t) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { if (it.all(Char::isDigit)) qtyText = it },
+                        label = { Text("Requested Tiffin Quantity (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Issue or request details") },
+                        minLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("factory_request_desc")
+                    )
+                    SolidEmeraldButton(
+                        text = if (isBusy) "Submitting..." else "Submit Request to Admin",
+                        enabled = isActivePartner && !isBusy && description.trim().length >= 4,
+                        onClick = {
+                            onSubmit(selectedType, qtyText.toIntOrNull() ?: 0, description)
+                            description = ""
+                            qtyText = ""
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("factory_request_submit")
+                    )
+                }
+            }
+
+            Text("My Submitted Requests", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (requests.isEmpty()) {
+                CustomerEmptyState(
+                    icon = Icons.Outlined.Assignment,
+                    title = "No factory requests yet",
+                    subtitle = "Submit shortage or operational requests above for Admin review."
+                )
+            } else {
+                requests.sortedByDescending { it.createdAt }.forEach { req ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(req.requestType, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                StatusChip(req.status)
+                            }
+                            if (req.requestedQty > 0) {
+                                Text("Qty requested: ${req.requestedQty}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            }
+                            Text(req.description, style = MaterialTheme.typography.bodySmall)
+                            if (req.adminResponse.isNotBlank()) {
+                                Text("Admin: ${req.adminResponse}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(CustomerRepository.formatShortDate(req.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerEarningsScreen(
+    partnerProfile: DeliveryPartnerProfile?,
+    earnings: List<PartnerEarningRecord>,
+    onBack: () -> Unit
+) {
+    val configured = partnerProfile?.earningsConfigured == true || earnings.isNotEmpty()
+    val totalAmount = remember(earnings) { earnings.sumOf { it.amount } }
+    val totalIncentives = remember(earnings) { earnings.sumOf { it.incentiveAmount } }
+    val totalDeliveries = remember(earnings) { earnings.sumOf { it.completedDeliveries } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Earnings", showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!configured) {
+                CustomerEmptyState(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    title = "Earnings not configured yet",
+                    subtitle = "No earnings records or per-delivery rate have been set by Admin for your account."
+                )
+            } else {
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Total Recorded Earnings", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("₹${"%.2f".format(totalAmount + totalIncentives)}", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = DeepForest)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SoftTag("Base: ₹${"%.0f".format(totalAmount)}", TagMintBg, TagMintFg)
+                            SoftTag("Incentives: ₹${"%.0f".format(totalIncentives)}", TagLavenderBg, TagLavenderFg)
+                            SoftTag("Drops: $totalDeliveries", SubtleSurface, InkSecondary)
+                        }
+                        if ((partnerProfile?.perDeliveryRate ?: 0.0) > 0.0) {
+                            Text("Configured rate: ₹${"%.2f".format(partnerProfile!!.perDeliveryRate)} / delivery", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText)
+                        }
+                    }
+                }
+                earnings.sortedByDescending { it.createdAt }.forEach { record ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(record.dateString.ifBlank { "Earning Entry" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(record.description.ifBlank { "${record.completedDeliveries} deliveries completed" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("₹${"%.2f".format(record.amount + record.incentiveAmount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerPayoutsScreen(
+    payouts: List<PartnerPayoutRecord>,
+    earnings: List<PartnerEarningRecord>,
+    onBack: () -> Unit
+) {
+    val incentiveSum = remember(earnings) { earnings.sumOf { it.incentiveAmount } }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Incentives & Payouts", showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Total Incentives Recorded", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("₹${"%.2f".format(incentiveSum)}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = DeepForest)
+                    Text("Payout settlements are processed exclusively by Admin.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (payouts.isEmpty()) {
+                CustomerEmptyState(
+                    icon = Icons.Outlined.Payments,
+                    title = "No payouts recorded yet",
+                    subtitle = "Settlement records published by Admin will appear here."
+                )
+            } else {
+                payouts.sortedByDescending { it.createdAt }.forEach { payout ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(payout.periodLabel.ifBlank { "Payout" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                StatusChip(payout.status)
+                            }
+                            Text("₹${"%.2f".format(payout.amount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = DeepForest)
+                            if (payout.referenceId.isNotBlank()) {
+                                Text("Ref: ${payout.referenceId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(CustomerRepository.formatShortDate(payout.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerReferralsScreen(
+    referralCode: String,
+    commissionRate: Double,
+    referrals: List<ReferralRecord>,
+    referralsEnabled: Boolean,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    val totalEarned = remember(referrals) { referrals.sumOf { it.commissionEarned } }
+    val totalRenewals = remember(referrals) { referrals.sumOf { it.renewalCount } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Referrals", showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!referralsEnabled) {
+                CustomerEmptyState(
+                    icon = Icons.Outlined.CardGiftcard,
+                    title = "Referrals currently disabled",
+                    subtitle = "Admin has temporarily paused the referral program."
+                )
+            } else {
+                ForestPromoBanner(
+                    title = "Earn ₹${commissionRate.toInt()} per customer renewal",
+                    actionText = "Share Partner Code",
+                    onActionClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "Join Balaji Tiffin using my partner code: $referralCode")
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share referral code"))
+                    }
+                )
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Your Referral Code", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(referralCode, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = DeepForest)
+                        }
+                        OutlinedEmeraldPill(
+                            text = if (copied) "Copied" else "Copy",
+                            icon = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(referralCode))
+                                copied = true
+                            }
+                        )
+                    }
+                }
+                IconMetricStrip(
+                    items = listOf(
+                        MetricItem(Icons.Outlined.GroupAdd, "${referrals.size}", "Referred"),
+                        MetricItem(Icons.Outlined.Autorenew, "$totalRenewals", "Renewals"),
+                        MetricItem(Icons.Outlined.AccountBalanceWallet, "₹${"%.0f".format(totalEarned)}", "Earned", EmeraldPrimary)
+                    )
+                )
+                if (referrals.isEmpty()) {
+                    CustomerEmptyState(
+                        icon = Icons.Outlined.CardGiftcard,
+                        title = "No referrals credited yet",
+                        subtitle = "Share your code with customers on your routes to earn on every renewal."
+                    )
+                } else {
+                    referrals.sortedByDescending { it.createdAt }.forEach { ref ->
+                        HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(ref.referredUserName.ifBlank { "Customer" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("${ref.renewalCount} renewals", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("₹${"%.0f".format(ref.commissionEarned)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerNotificationsScreen(
+    userId: String,
+    notifications: List<AppNotification>,
+    announcements: List<Announcement>,
+    onMarkRead: (AppNotification) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Notifications", showBack = true, onBackClick = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (announcements.isNotEmpty()) {
+                Text("Announcements", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                announcements.sortedByDescending { it.createdAt }.forEach { ann ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth(), containerColor = EmeraldSoft) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(ann.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = DeepForest)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(ann.message, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            Text("Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (notifications.isEmpty()) {
+                CustomerEmptyState(
+                    icon = Icons.Outlined.NotificationsNone,
+                    title = "No notifications yet",
+                    subtitle = "Dispatch alerts and Admin notices will appear here."
+                )
+            } else {
+                notifications.sortedByDescending { it.createdAt }.forEach { n ->
+                    val canMarkRead = n.userId == userId && !n.isRead
+                    HairlineCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = if (canMarkRead) EmeraldPrimary else MaterialTheme.colorScheme.outline,
+                        onClick = if (canMarkRead) ({ onMarkRead(n) }) else null
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(n.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                if (canMarkRead) SoftTag("New", TagMintBg, TagMintFg)
+                            }
+                            Text(n.body, style = MaterialTheme.typography.bodySmall)
+                            Text(CustomerRepository.formatShortDate(n.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerSupportScreen(
+    tickets: List<SupportTicket>,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onSubmitTicket: (category: String, description: String) -> Unit,
+    onOpenAi: () -> Unit,
+    onBack: () -> Unit
+) {
+    val categories = listOf("Delivery", "Verification", "Payout", "Account")
+    var category by remember { mutableStateOf(categories.first()) }
+    var description by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "Help & Support", showBack = true, onBackClick = onBack)
+        CustomerFeedbackBanner(banner, onDismissBanner)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ForestPromoBanner(
+                title = "Need quick help with routes or tiffin rules?",
+                actionText = "Ask AI Assistant",
+                onActionClick = onOpenAi
+            )
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Raise Support Ticket", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        categories.forEach { c ->
+                            FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Describe your issue") },
+                        minLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("partner_ticket_input")
+                    )
+                    SolidEmeraldButton(
+                        text = if (isBusy) "Submitting..." else "Submit Ticket",
+                        enabled = !isBusy && description.trim().length >= 4,
+                        onClick = {
+                            onSubmitTicket(category, description)
+                            description = ""
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("partner_ticket_submit")
+                    )
+                }
+            }
+            tickets.sortedByDescending { it.createdAt }.forEach { t ->
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(t.category, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            StatusChip(t.status)
+                        }
+                        Text(t.description, style = MaterialTheme.typography.bodySmall)
+                        if (t.adminReply.isNotBlank()) {
+                            Text("Admin: ${t.adminReply}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PartnerProfileScreen(
+    email: String,
+    userProfile: UserProfile?,
+    partnerProfile: DeliveryPartnerProfile?,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onSaveProfile: (name: String, phone: String, photoUrl: String) -> Unit,
+    onUpdateShiftPin: (pin: String) -> Unit,
+    onSignOut: () -> Unit,
+    onBack: () -> Unit
+) {
+    var name by remember(userProfile?.displayName, partnerProfile?.name) {
+        mutableStateOf(partnerProfile?.name?.ifBlank { userProfile?.displayName.orEmpty() } ?: userProfile?.displayName.orEmpty())
+    }
+    var phone by remember(userProfile?.phone, partnerProfile?.phone) {
+        mutableStateOf(partnerProfile?.phone?.ifBlank { userProfile?.phone.orEmpty() } ?: userProfile?.phone.orEmpty())
+    }
+    var photoUrl by remember(userProfile?.photoUrl, partnerProfile?.photoUrl) {
+        mutableStateOf(partnerProfile?.photoUrl?.ifBlank { userProfile?.photoUrl.orEmpty() } ?: userProfile?.photoUrl.orEmpty())
+    }
+    var newPin by remember { mutableStateOf("") }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) photoUrl = uri.toString()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        RoleTopBar(title = "My Profile", showBack = true, onBackClick = onBack)
+        CustomerFeedbackBanner(banner, onDismissBanner)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(email, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("Role: Delivery Partner", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        StatusChip(partnerProfile?.status ?: "Active")
+                    }
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Mobile Number") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedEmeraldPill(
+                            text = if (photoUrl.isBlank()) "Pick Photo" else "Change Photo",
+                            icon = Icons.Outlined.PhotoLibrary,
+                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                        )
+                        Text(
+                            text = if (photoUrl.isBlank()) "No photo selected" else "URI saved locally (no Storage)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkTertiary
+                        )
+                    }
+                    SolidEmeraldButton(
+                        text = if (isBusy) "Saving..." else "Save Profile",
+                        enabled = !isBusy && name.trim().length >= 2,
+                        onClick = { onSaveProfile(name, phone, photoUrl) },
+                        modifier = Modifier.fillMaxWidth().testTag("partner_profile_save")
+                    )
+                }
+            }
+
+            if (partnerProfile?.shiftPinEnabled == true) {
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Shift PIN Setup (Admin Enabled)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Stored securely as a SHA-256 hash. Never stored in plaintext.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = newPin,
+                            onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPin = it },
+                            label = { Text("4–6 Digit Shift PIN") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SolidEmeraldButton(
+                            text = "Update Shift PIN",
+                            enabled = !isBusy && newPin.length in 4..6,
+                            onClick = {
+                                onUpdateShiftPin(newPin)
+                                newPin = ""
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            SolidEmeraldButton(
+                text = "Log Out",
+                icon = Icons.AutoMirrored.Outlined.Logout,
+                containerColor = ErrorRed,
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().testTag("partner_logout_button")
+            )
+        }
+    }
+}

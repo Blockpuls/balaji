@@ -24,12 +24,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -262,6 +264,7 @@ fun CustomerExtendedCheckoutScreen(
         beneficiaryName: String, beneficiaryPhone: String,
         beneficiaryFactoryId: String, beneficiaryFactoryName: String,
         beneficiaryAddress: String, universalCodeId: String,
+        paymentMethod: String, screenshotUrl: String,
         onSuccess: () -> Unit
     ) -> Unit,
     onBack: () -> Unit
@@ -276,10 +279,12 @@ fun CustomerExtendedCheckoutScreen(
     var benFactoryId by remember { mutableStateOf(profile?.factoryId.orEmpty()) }
     var benAddress by remember { mutableStateOf("") }
     var universalCodeInput by remember { mutableStateOf("") }
-    var paymentOptionTab by remember { mutableStateOf(0) } // 0 = UPI Apps, 1 = Assigned QR
+    var paymentMethod by remember { mutableStateOf("UPI_QR") } // "UPI_QR" or "DIRECT_UPI"
+    var upiAppLaunched by remember { mutableStateOf(false) }
+    var upiLaunchError by remember { mutableStateOf<String?>(null) }
     var utr by remember { mutableStateOf("") }
     var proofNote by remember { mutableStateOf("") }
-    var pickedPhotoUri by remember { mutableStateOf<String?>(null) }
+    var pickedPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
     // 10-minute rotation ticker (sticky assignment once user taps Pay or starts entering UTR)
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -307,7 +312,7 @@ fun CustomerExtendedCheckoutScreen(
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        pickedPhotoUri = uri?.toString()
+        pickedPhotoUri = uri
     }
 
     val plan = selectedPlan ?: activePlans.firstOrNull()
@@ -346,7 +351,7 @@ fun CustomerExtendedCheckoutScreen(
                 CustomerFeedbackBanner(banner = banner, onDismiss = onDismissBanner)
             }
 
-            // Plan selector strip
+            // Plan selector strip + Selected Plan Photo Preview
             if (activePlans.isNotEmpty()) {
                 Text("Select Base Plan", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Row(
@@ -360,6 +365,41 @@ fun CustomerExtendedCheckoutScreen(
                             onClick = { onSelectPlan(p) },
                             label = { Text("${p.name} (₹${"%.0f".format(p.price)})") }
                         )
+                    }
+                }
+                if (plan != null) {
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(EmeraldSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (plan.photoUrl.startsWith("http://", true) || plan.photoUrl.startsWith("https://", true)) {
+                                    AsyncImage(
+                                        model = plan.photoUrl,
+                                        contentDescription = plan.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(28.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(plan.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (plan.description.isNotBlank()) {
+                                    Text(plan.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                }
+                                Text("₹${"%.0f".format(plan.price)} · ${plan.durationDays}d · ${plan.shift}", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
@@ -463,9 +503,9 @@ fun CustomerExtendedCheckoutScreen(
                 }
             }
 
-            // 10-Min Sequential UPI Rotation Payment Card
+            // Vertical Payment Options Card (1. Scan QR Code, 2. Pay Directly Using UPI)
             HairlineCard(modifier = Modifier.fillMaxWidth(), borderColor = EmeraldPrimary.copy(alpha = 0.4f)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -486,50 +526,185 @@ fun CustomerExtendedCheckoutScreen(
                         )
                     }
 
-                    UnderlinedTabStrip(
-                        tabs = listOf("Option A: UPI App", "Option B: Assigned QR"),
-                        selectedIndex = paymentOptionTab,
-                        onTabSelected = { paymentOptionTab = it }
-                    )
+                    Text("Choose Payment Method", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
-                    if (activeUpi.upiId.isBlank()) {
-                        Text("Admin ne abhi koi active UPI ID configure nahi ki hai.", style = MaterialTheme.typography.bodySmall, color = StatusErrorFg)
-                    } else if (paymentOptionTab == 0) {
-                        Text("Pay to: ${activeUpi.accountName} (${activeUpi.upiId})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        val note = "BT ${plan?.name.orEmpty().take(12)} ${durationDays}d $shift"
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "PhonePe" to "com.phonepe.app",
-                                "GPay" to "com.google.android.apps.nbu.paisa.user",
-                                "Paytm" to "net.one97.paytm",
-                                "Other UPI" to null
-                            ).forEach { (label, pkg) ->
-                                OutlinedEmeraldPill(
-                                    text = label,
-                                    icon = Icons.Outlined.AccountBalanceWallet,
-                                    onClick = {
-                                        stickyUpi = activeUpi
-                                        TimeAndUpiUtils.launchUpiApp(context, activeUpi.upiId, activeUpi.accountName, computedTotal, note, pkg)
-                                    }
-                                )
+                    // Option 1: Scan QR Code (Vertical Radio Card)
+                    val qrSelected = paymentMethod == "UPI_QR"
+                    Surface(
+                        color = if (qrSelected) EmeraldSoft else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (qrSelected) 1.5.dp else 1.dp,
+                                color = if (qrSelected) EmeraldPrimary else MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { paymentMethod = "UPI_QR" }
+                            .testTag("payment_option_qr")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(selected = qrSelected, onClick = { paymentMethod = "UPI_QR" })
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = EmeraldDarkText)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("1. Scan QR Code", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Admin configured QR scan karein, phir UTR submit karein", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    }
+
+                    // Option 2: Pay Directly Using UPI (Vertical Radio Card)
+                    val directSelected = paymentMethod == "DIRECT_UPI"
+                    Surface(
+                        color = if (directSelected) EmeraldSoft else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (directSelected) 1.5.dp else 1.dp,
+                                color = if (directSelected) EmeraldPrimary else MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { paymentMethod = "DIRECT_UPI" }
+                            .testTag("payment_option_direct_upi")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val qrPayload = TimeAndUpiUtils.buildUpiPaymentUri(
-                                activeUpi.upiId, activeUpi.accountName, computedTotal,
-                                "BT ${durationDays}d $shift"
-                            ).toString()
-                            DeliveryQrCodeView(code = qrPayload)
-                            Text("${activeUpi.accountName} · ${activeUpi.upiId}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            RadioButton(selected = directSelected, onClick = { paymentMethod = "DIRECT_UPI" })
+                            Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = EmeraldDarkText)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("2. Pay Directly Using UPI", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Android UPI chooser se PhonePe / GPay / Paytm kholein (prefilled amount)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    // Option 3: Info row for Manual / Cash / Credit Khata via Admin
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Info, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(18.dp))
+                            Text(
+                                "3. Cash / Credit Khata payment Admin office me manual record hoti hai (Admin Approval ke baad active).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                    if (activeUpi.upiId.isBlank()) {
+                        Text(
+                            "Admin ne abhi koi active UPI ID configure nahi ki hai. Kripya Admin se sampark karein.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusErrorFg
+                        )
+                    } else if (qrSelected) {
+                        // A. Scan QR Code Flow
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val qrPayload = TimeAndUpiUtils.buildUpiPaymentUri(
+                                activeUpi.upiId, activeUpi.accountName, computedTotal,
+                                "BT ${plan?.name.orEmpty().take(12)} ${durationDays}d $shift"
+                            ).toString()
+                            DeliveryQrCodeView(code = qrPayload)
+                            Text(
+                                "${activeUpi.accountName.ifBlank { "Balaji Tiffin" }} · ${activeUpi.upiId}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepForest
+                            )
+                            Text(
+                                "Amount: ₹${"%.2f".format(computedTotal)} · Payment ke baad neeche UTR zaroor daalein.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        // B. Direct UPI Payment Intent Flow
+                        val txNote = "Balaji Tiffin ${plan?.name.orEmpty().take(14)} ${durationDays}d $shift"
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Merchant: ${activeUpi.accountName.ifBlank { "Balaji Tiffin" }}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                    Text("UPI ID: ${activeUpi.upiId}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                                    Text("Amount Prefilled: ₹${"%.2f".format(computedTotal)}", style = MaterialTheme.typography.bodySmall)
+                                    Text("Note: $txNote", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                }
+                            }
+                            SolidEmeraldButton(
+                                text = "Open UPI App & Pay ₹${"%.0f".format(computedTotal)}",
+                                icon = Icons.Outlined.OpenInNew,
+                                onClick = {
+                                    stickyUpi = activeUpi
+                                    upiLaunchError = null
+                                    val launchRes = TimeAndUpiUtils.launchUpiApp(
+                                        context = context,
+                                        upiId = activeUpi.upiId,
+                                        payeeName = activeUpi.accountName.ifBlank { "Balaji Tiffin" },
+                                        amount = computedTotal,
+                                        note = txNote,
+                                        targetPackage = null // Opens Android system UPI app chooser
+                                    )
+                                    if (launchRes.isSuccess) {
+                                        upiAppLaunched = true
+                                    } else {
+                                        upiLaunchError = "UPI app open nahi hua: ${launchRes.exceptionOrNull()?.message ?: "Device par koi UPI app installed nahi mili."}"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("direct_upi_launch_button")
+                            )
+                            if (upiLaunchError != null) {
+                                Text(upiLaunchError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = StatusErrorFg)
+                            }
+                            if (upiAppLaunched) {
+                                Surface(
+                                    color = StatusWarnBg,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "Important: UPI app khulne ya wapas aane ka matlab Payment Success nahi hai. Payment complete karne ke baad neeche exact UTR Number daalkar Submit karein. Admin verify karne ke baad hi Plan Active hoga.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusWarnFg,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                    // Shared Mandatory UTR + Optional Screenshot Preview / Remove / Honest Storage Notice
+                    Text(
+                        if (paymentMethod == "DIRECT_UPI" && upiAppLaunched) "Payment Confirmation & UTR Submission"
+                        else "Enter UTR & Optional Screenshot",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
 
                     OutlinedTextField(
                         value = utr,
@@ -538,30 +713,76 @@ fun CustomerExtendedCheckoutScreen(
                             utr = it
                         },
                         label = { Text("UTR / Transaction Ref Number *") },
+                        supportingText = { Text("Mandatory: Admin verifies this exact UTR before activating your plan.") },
                         modifier = Modifier.fillMaxWidth().testTag("checkout_utr_input"),
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = proofNote,
                         onValueChange = { proofNote = it },
-                        label = { Text("Payment Note / Payer Name") },
+                        label = { Text("Payer Name / Note (Optional)") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Screenshot Picker + Preview + Change / Remove
+                    if (pickedPhotoUri != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AsyncImage(
+                                model = pickedPhotoUri,
+                                contentDescription = "Selected payment screenshot preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedEmeraldPill(
+                                    text = "Change",
+                                    icon = Icons.Outlined.SwapHoriz,
+                                    onClick = {
+                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                )
+                                OutlinedEmeraldPill(
+                                    text = "Remove",
+                                    icon = Icons.Outlined.DeleteOutline,
+                                    accentColor = StatusErrorFg,
+                                    borderColor = StatusErrorFg.copy(alpha = 0.4f),
+                                    onClick = { pickedPhotoUri = null }
+                                )
+                            }
+                        }
+                    } else {
                         OutlinedEmeraldPill(
-                            text = if (pickedPhotoUri != null) "Screenshot Selected" else "Pick Screenshot",
+                            text = "Pick Payment Screenshot (Optional)",
                             icon = Icons.Outlined.Image,
                             onClick = {
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
+                            },
+                            modifier = Modifier.testTag("pick_screenshot_button")
                         )
+                    }
+
+                    // Honest Firebase Storage Blocker Notice
+                    Surface(
+                        color = StatusWarnBg,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
-                            "Local-only note: Firebase Storage configured nahi hai, isliye image server par upload nahi hoti. Admin UTR se verify karega.",
+                            "Local Only – Firebase Storage Not Configured: Screenshot sirf is device par preview hoti hai, server par upload nahi hoti. Local file path ko server URL ki tarah save nahi kiya jata. Screenshot optional hai — UTR ke aadhar par Admin payment verify karega.",
                             style = MaterialTheme.typography.labelSmall,
                             color = StatusWarnFg,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
 
@@ -570,19 +791,24 @@ fun CustomerExtendedCheckoutScreen(
                         enabled = !isBusy && utr.trim().length >= 4 && activeUpi.upiId.isNotBlank() &&
                             (!bookForOther || (benName.isNotBlank() && benPhone.isNotBlank() && (!isCrossFactory || matchingUniversalCode != null))),
                         onClick = {
+                            val noteForScreenshot = if (pickedPhotoUri != null) {
+                                "Screenshot previewed locally on customer device (not uploaded — Firebase Storage not configured)"
+                            } else ""
                             onSubmitExtendedPayment(
                                 plan, durationDays, shift, qty,
                                 computedTotal, computedTotal, utr, proofNote,
-                                pickedPhotoUri?.let { "Local screenshot attached (not uploaded): $it" } ?: "",
+                                noteForScreenshot,
                                 activeUpi,
                                 if (bookForOther) benName else "",
                                 if (bookForOther) benPhone else "",
                                 if (bookForOther) benFactoryId else "",
                                 if (bookForOther) selectedBenFactory?.name.orEmpty() else "",
                                 if (bookForOther) benAddress else "",
-                                if (isCrossFactory) matchingUniversalCode?.id.orEmpty() else ""
+                                if (isCrossFactory) matchingUniversalCode?.id.orEmpty() else "",
+                                paymentMethod,
+                                "" // NEVER store a raw local content:// URI as screenshotUrl
                             ) {
-                                utr = ""; proofNote = ""; pickedPhotoUri = null; stickyUpi = null
+                                utr = ""; proofNote = ""; pickedPhotoUri = null; stickyUpi = null; upiAppLaunched = false
                             }
                         },
                         modifier = Modifier.fillMaxWidth().testTag("checkout_submit_button")

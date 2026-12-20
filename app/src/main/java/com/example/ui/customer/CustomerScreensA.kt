@@ -22,10 +22,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -200,6 +202,29 @@ fun CustomerSubscriptionsScreen(
                     plans.forEach { plan ->
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(140.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(EmeraldSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (plan.photoUrl.startsWith("http://", true) || plan.photoUrl.startsWith("https://", true)) {
+                                        AsyncImage(
+                                            model = plan.photoUrl,
+                                            contentDescription = plan.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(34.dp))
+                                            Text("Fresh Home-Style Tiffin", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -305,7 +330,8 @@ fun CustomerTodayTiffinScreen(
     deliveries: List<DeliveryOrder>,
     activeSub: CustomerSubscription?,
     onBack: () -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    onViewPlans: () -> Unit = {}
 ) {
     val today = remember { CustomerRepository.todayDateString() }
     val todaysOrders = deliveries.filter {
@@ -343,8 +369,14 @@ fun CustomerTodayTiffinScreen(
             } else {
                 ForestPromoBanner(
                     title = "No Active Subscription",
-                    actionText = "Select a plan and wait for Admin verification",
-                    onActionClick = {}
+                    actionText = CustomerRepository.NO_ACTIVE_SUBSCRIPTION_MSG,
+                    onActionClick = onViewPlans
+                )
+                SolidEmeraldButton(
+                    text = "View Tiffin Plans",
+                    icon = Icons.Outlined.RestaurantMenu,
+                    onClick = onViewPlans,
+                    modifier = Modifier.fillMaxWidth().testTag("today_view_plans_button")
                 )
             }
 

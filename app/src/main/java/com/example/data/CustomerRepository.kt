@@ -269,6 +269,18 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         existingRequests: List<LeaveRequest>
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
+        val todayIst = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        val activeSubsSnap = db.collection("subscriptions")
+            .whereEqualTo("userId", verifiedUid)
+            .whereEqualTo("status", "Active")
+            .get()
+            .await()
+        val activeSubDoc = activeSubsSnap.documents.firstOrNull { doc ->
+            val sub = doc.toObject(CustomerSubscription::class.java) ?: return@firstOrNull false
+            isSubscriptionTrulyActive(sub, todayIst)
+        }
+        check(activeSubDoc != null) { NO_ACTIVE_SUBSCRIPTION_MSG }
+
         val s = startDate.trim()
         val e = endDate.trim().ifBlank { s }
         require(s.isNotBlank()) { "Please select a start date." }
@@ -280,6 +292,7 @@ class CustomerRepository(private val db: FirebaseFirestore) {
 
         val data = hashMapOf<String, Any>(
             "userId" to verifiedUid,
+            "subscriptionId" to activeSubDoc.id,
             "startDate" to s,
             "endDate" to e,
             "shift" to shift,
@@ -438,7 +451,9 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         beneficiaryFactoryId: String = "",
         beneficiaryFactoryName: String = "",
         beneficiaryAddress: String = "",
-        universalCodeId: String = ""
+        universalCodeId: String = "",
+        paymentMethod: String = "UPI_QR",
+        screenshotUrl: String = ""
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
         val cleanUtr = utr.trim()
@@ -451,6 +466,11 @@ class CustomerRepository(private val db: FirebaseFirestore) {
             .get()
             .await()
         require(existing.isEmpty) { "This UTR number has already been submitted." }
+
+        // Only ever store real uploaded HTTPS URLs — never local device content:// paths
+        val safeRemoteScreenshotUrl = screenshotUrl.trim().takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }.orEmpty()
 
         val data = hashMapOf<String, Any>(
             "userId" to verifiedUid,
@@ -465,6 +485,8 @@ class CustomerRepository(private val db: FirebaseFirestore) {
             "utr" to cleanUtr,
             "proofNote" to proofNote.trim(),
             "screenshotNote" to screenshotNote.trim(),
+            "screenshotUrl" to safeRemoteScreenshotUrl,
+            "paymentMethod" to paymentMethod.ifBlank { "UPI_QR" },
             "assignedUpiDocId" to (assignedUpi?.id ?: ""),
             "assignedUpiId" to (assignedUpi?.upiId ?: ""),
             "assignedUpiAccountName" to (assignedUpi?.accountName ?: ""),
@@ -475,7 +497,7 @@ class CustomerRepository(private val db: FirebaseFirestore) {
             "beneficiaryAddress" to beneficiaryAddress.trim(),
             "universalCodeId" to universalCodeId.trim(),
             "status" to "Pending",
-            "type" to "UPI",
+            "type" to paymentMethod.ifBlank { "UPI" },
             "rejectionReason" to "",
             "verifiedBy" to "",
             "createdAt" to FieldValue.serverTimestamp()
@@ -535,6 +557,23 @@ class CustomerRepository(private val db: FirebaseFirestore) {
 
     companion object {
         private const val TAG = "CustomerRepository"
+
+        const val NO_ACTIVE_SUBSCRIPTION_MSG =
+            "आपके पास अभी कोई Active Tiffin Plan नहीं है। कृपया पहले अपना Tiffin Plan खरीदें और Activate करवाएं।"
+
+        /**
+         * Strictly checks that a subscription is Active, not expired (IST date), and has meals left.
+         * Pending, Expired, Cancelled, Rejected, and Inactive subscriptions ALWAYS return false.
+         */
+        fun isSubscriptionTrulyActive(
+            sub: CustomerSubscription,
+            todayIst: String = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        ): Boolean {
+            if (!sub.status.equals("Active", ignoreCase = true)) return false
+            if (sub.endDateString.isNotBlank() && sub.endDateString < todayIst) return false
+            if (sub.totalMeals > 0 && sub.remainingMeals <= 0) return false
+            return true
+        }
 
         fun todayDateString(): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())

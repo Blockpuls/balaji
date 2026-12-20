@@ -191,7 +191,9 @@ fun CustomerHolidayScreen(
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
     onSubmit: (String, String, String, String, () -> Unit) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    activeSub: CustomerSubscription? = null,
+    onViewPlans: () -> Unit = {}
 ) {
     var startDate by remember { mutableStateOf(CustomerRepository.todayDateString()) }
     var endDate by remember { mutableStateOf(CustomerRepository.todayDateString()) }
@@ -218,6 +220,42 @@ fun CustomerHolidayScreen(
                     "Holiday requests paused",
                     "Admin has temporarily disabled new holiday/pause requests."
                 )
+            } else if (activeSub == null) {
+                HairlineCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = StatusWarnBg,
+                    borderColor = StatusWarnFg.copy(alpha = 0.45f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Block,
+                            contentDescription = "Active plan required",
+                            tint = StatusWarnFg,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "Active Plan Required",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusWarnFg
+                        )
+                        Text(
+                            text = CustomerRepository.NO_ACTIVE_SUBSCRIPTION_MSG,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkPrimary
+                        )
+                        SolidEmeraldButton(
+                            text = "View Tiffin Plans",
+                            icon = Icons.Outlined.RestaurantMenu,
+                            onClick = onViewPlans,
+                            modifier = Modifier.fillMaxWidth().testTag("holiday_view_plans_button")
+                        )
+                    }
+                }
             } else {
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
                     Column(

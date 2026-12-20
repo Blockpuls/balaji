@@ -103,9 +103,61 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     var currentRoute by remember { mutableStateOf(AdminRoute.DASHBOARD) }
     var showAiScreen by remember { mutableStateOf(false) }
 
+    val adminBusinessContext = remember(
+        users, partners, factories, subscriptions, payments, deliveries, leaveRequests, factoryRequests, tickets, plans
+    ) {
+        val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        val customers = users.filter { it.role != "super_admin" && it.role != "delivery_partner" }
+        val activeSubUsers = subscriptions.filter { it.status.equals("Active", true) }.map { it.userId }.distinct()
+        val pendingSubs = subscriptions.count { it.status.equals("Pending", true) }
+        val expiredSubs = subscriptions.count { it.status.equals("Expired", true) || it.status.equals("Cancelled", true) }
+        val todayOrders = deliveries.filter { it.dateString == today || it.dateString.isBlank() }
+        val morningOrders = todayOrders.filter { it.shift.equals("Morning", true) }
+        val eveningOrders = todayOrders.filter { it.shift.equals("Evening", true) }
+        val pendingPayments = payments.filter { it.status.equals("Pending", true) }
+        val approvedPayments = payments.filter { it.status.equals("Approved", true) }
+        val todayCollection = approvedPayments.filter {
+            val d = it.verifiedAt ?: it.createdAt
+            d != null && com.example.util.TimeAndUpiUtils.todayIstDateString(d.time) == today
+        }.sumOf { it.amount }
+        val totalCollection = approvedPayments.sumOf { it.amount }
+        val factoryBreakdown = factories.joinToString("; ") { f ->
+            val count = customers.count { it.factoryId == f.id || (f.name.isNotBlank() && it.factoryName.equals(f.name, true)) }
+            "${f.name}: $count customers"
+        }.ifBlank { "No factories listed yet" }
+        val pendingLeaves = leaveRequests.count { it.status.equals("Pending", true) }
+        val approvedLeaves = leaveRequests.count { it.status.equals("Approved", true) }
+        val pendingPaymentLines = pendingPayments.take(10).joinToString("; ") { p ->
+            val name = users.firstOrNull { it.uid == p.userId }?.displayName?.ifBlank { p.userId.take(8) } ?: p.userId.take(8)
+            "$name ₹${"%.0f".format(p.amount)} (${p.planName}, UTR: ${p.utr})"
+        }.ifBlank { "None" }
+        """
+            Date (IST): $today
+            Total Customers: ${customers.size}
+            Active Subscription Customers: ${activeSubUsers.size}
+            Pending Subscriptions: $pendingSubs | Expired/Cancelled: $expiredSubs
+            Active Delivery Partners: ${partners.count { it.status.equals("Active", true) }} / ${partners.size}
+            Published Plans: ${plans.count { it.active }} active (${plans.size} total)
+            Today's Tiffin Orders: ${todayOrders.size}
+            Morning Shift: ${morningOrders.count { it.status.equals("Completed", true) }} delivered, ${morningOrders.count { !it.status.equals("Completed", true) }} pending (total ${morningOrders.size})
+            Evening Shift: ${eveningOrders.count { it.status.equals("Completed", true) }} delivered, ${eveningOrders.count { !it.status.equals("Completed", true) }} pending (total ${eveningOrders.size})
+            Pending Payments: ${pendingPayments.size} (Total ₹${"%.0f".format(pendingPayments.sumOf { it.amount })}) -> $pendingPaymentLines
+            Today's Approved Collection (IST): ₹${"%.0f".format(todayCollection)}
+            Total Approved Collection (All Time): ₹${"%.0f".format(totalCollection)}
+            Holiday/Leave Requests: $pendingLeaves pending, $approvedLeaves approved
+            Factory Requests Pending: ${factoryRequests.count { it.status.equals("Pending", true) }}
+            Open Support Tickets: ${tickets.count { it.status.equals("Pending", true) }}
+            Factories Customer Breakdown: $factoryBreakdown
+        """.trimIndent()
+    }
+
     if (showAiScreen) {
         BackHandler { showAiScreen = false }
-        AiAssistantScreen(role = "admin", onBackClick = { showAiScreen = false })
+        AiAssistantScreen(
+            role = "admin",
+            onBackClick = { showAiScreen = false },
+            businessContext = adminBusinessContext
+        )
         return
     }
 

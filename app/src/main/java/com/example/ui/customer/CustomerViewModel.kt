@@ -170,6 +170,11 @@ class CustomerViewModel(
                 _banner.value = ActionBanner("Holiday requests are currently disabled by Admin.", isError = true)
                 return@launch
             }
+            val hasActive = subscriptions.value.any { CustomerRepository.isSubscriptionTrulyActive(it) }
+            if (!hasActive) {
+                _banner.value = ActionBanner(CustomerRepository.NO_ACTIVE_SUBSCRIPTION_MSG, isError = true)
+                return@launch
+            }
             _isBusy.value = true
             val res = repository.submitLeaveRequest(
                 userId, startDate, endDate, shift, reason, leaveRequests.value
@@ -288,6 +293,8 @@ class CustomerViewModel(
         beneficiaryFactoryName: String = "",
         beneficiaryAddress: String = "",
         universalCodeId: String = "",
+        paymentMethod: String = "UPI_QR",
+        screenshotUrl: String = "",
         onSuccess: () -> Unit
     ) {
         viewModelScope.launch {
@@ -309,7 +316,9 @@ class CustomerViewModel(
                 beneficiaryFactoryId = beneficiaryFactoryId,
                 beneficiaryFactoryName = beneficiaryFactoryName,
                 beneficiaryAddress = beneficiaryAddress,
-                universalCodeId = universalCodeId
+                universalCodeId = universalCodeId,
+                paymentMethod = paymentMethod,
+                screenshotUrl = screenshotUrl
             )
             _banner.value = res.fold(
                 onSuccess = {

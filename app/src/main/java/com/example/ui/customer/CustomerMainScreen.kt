@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.ai.AiAssistantScreen
 import com.example.ui.components.*
@@ -69,7 +71,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val banner by vm.banner.collectAsStateWithLifecycle()
 
     var route by remember { mutableStateOf(CustomerRoute.HOME) }
-    val activeSub = subscriptions.firstOrNull { it.status.equals("Active", true) }
+    val activeSub = remember(subscriptions) {
+        subscriptions.firstOrNull { CustomerRepository.isSubscriptionTrulyActive(it) }
+    }
     val readReceiptIds = remember(notificationReads) { notificationReads.map { it.notificationId }.toSet() }
     val unreadCount = notifications.count { !it.isRead && !readReceiptIds.contains(it.id) }
 
@@ -160,7 +164,8 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     deliveries = deliveries,
                     activeSub = activeSub,
                     onBack = { route = CustomerRoute.HOME },
-                    onOpenHistory = { route = CustomerRoute.DELIVERY_HISTORY }
+                    onOpenHistory = { route = CustomerRoute.DELIVERY_HISTORY },
+                    onViewPlans = { route = CustomerRoute.SUBSCRIPTIONS }
                 )
                 CustomerRoute.DELIVERY_HISTORY -> CustomerDeliveryHistoryScreen(
                     deliveries = deliveries,
@@ -187,7 +192,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onSubmit = vm::submitLeave,
-                    onBack = { route = CustomerRoute.MORE }
+                    onBack = { route = CustomerRoute.MORE },
+                    activeSub = activeSub,
+                    onViewPlans = { vm.clearBanner(); route = CustomerRoute.SUBSCRIPTIONS }
                 )
                 CustomerRoute.PAYMENTS -> CustomerExtendedCheckoutScreen(
                     config = config,
@@ -254,10 +261,27 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onOpenRoute = { vm.clearBanner(); route = it },
                     onSignOut = onSignOut
                 )
-                CustomerRoute.AI_ASSISTANT -> AiAssistantScreen(
-                    role = "customer",
-                    onBackClick = { route = CustomerRoute.MORE }
-                )
+                CustomerRoute.AI_ASSISTANT -> {
+                    val custContext = remember(profile, activeSub, payments, deliveries) {
+                        val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+                        val pendingPayCount = payments.count { it.status.equals("Pending", true) }
+                        val todayOrderCount = deliveries.count { it.dateString == today }
+                        """
+                            Customer: ${profile?.displayName.orEmpty().ifBlank { "Customer" }}
+                            Active Plan: ${activeSub?.planName ?: "None (No active subscription)"}
+                            Meals Remaining: ${activeSub?.remainingMeals ?: 0}
+                            Pending Payments: $pendingPayCount
+                            Today's Scheduled Deliveries ($today): $todayOrderCount
+                            Wallet Balance: ₹${"%.0f".format(profile?.walletBalance ?: 0.0)}
+                            Referral Earnings: ₹${"%.0f".format(profile?.referralEarnings ?: 0.0)}
+                        """.trimIndent()
+                    }
+                    AiAssistantScreen(
+                        role = "customer",
+                        onBackClick = { route = CustomerRoute.MORE },
+                        businessContext = custContext
+                    )
+                }
             }
         }
     }
@@ -447,10 +471,28 @@ private fun CustomerDashboardHome(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(EmeraldSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (plan.photoUrl.startsWith("http://", true) || plan.photoUrl.startsWith("https://", true)) {
+                                    AsyncImage(
+                                        model = plan.photoUrl,
+                                        contentDescription = plan.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(22.dp))
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     VegBadge()

@@ -30,6 +30,7 @@ import com.example.ui.components.RoleTopBar
 import com.example.ui.components.SoftTag
 import com.example.ui.theme.*
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -39,6 +40,7 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -72,29 +74,47 @@ data class ChatMessage(
     val retryQuery: String? = null
 )
 
-private class RoleAiRunner(private val role: String) {
-    private val systemText: String = when (role.lowercase()) {
+private class RoleAiRunner(
+    private val role: String,
+    private val businessContext: String
+) {
+    private val baseInstruction: String = when (role.lowercase()) {
         "admin", "super_admin" -> """
             You are Balaji Tiffin Super Admin ERP Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
-            Help the Super Admin concisely in simple Hindi or English with ERP operations: factory management,
-            delivery partner assignment, subscription plans, UPI rotation, payment/UTR verification, referrals,
-            reviews moderation, holidays, and beneficiary/universal codes. Never invent financial figures,
-            and never reveal customer passwords or secrets.
+            Help the Super Admin concisely in simple Hindi or English (matching the user's language) with ERP operations:
+            orders, active customers, pending payments, Morning/Evening delivery counts, factory-wise customers,
+            holiday requests, daily collections, UPI rotation, referrals, reviews moderation, and universal codes.
+            CRITICAL RULES:
+            - Use ONLY the LIVE FIREBASE ERP SNAPSHOT below for all counts, rupee amounts, and pending lists.
+            - Never invent, guess, or fabricate numbers not present in the snapshot.
+            - If the snapshot says a value is 0 or unavailable, report that honestly.
+            - Never reveal passwords, API keys, or secrets.
         """.trimIndent()
         "partner", "delivery_partner" -> """
             You are Balaji Tiffin Delivery Partner Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
             Help delivery partners concisely in simple Hindi or English with Morning/Evening deliveries,
-            factory assignment, rapid QR/code verification, IST shift windows (Morning 4 AM+, Evening 1 PM+),
-            and reporting factory/delivery issues. Do not discuss Admin-only settings or other partners' earnings.
+            assigned factory counts, rapid QR/code verification, IST shift windows (Morning 4 AM+, Evening 1 PM+),
+            and reporting factory/delivery issues. Use ONLY the live snapshot below for counts.
+            Never disclose Admin-only financials, UPI accounts, or other partners' data.
         """.trimIndent()
         else -> """
             You are Balaji Tiffin Customer Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
             Answer clearly and concisely in simple Hindi or English matching the user's language.
             Help with daily menu, subscription durations (1, 3, 7, 15, 30 days) and shifts (Morning, Evening, Both),
-            manual UPI/QR payment and UTR submission, booking meals for others, leave requests, Today's Tiffin QR/OTP
-            availability (Morning after 4:00 AM IST, Evening after 1:00 PM IST), and purchase-based referral earnings.
+            manual UPI/QR payment and UTR submission, booking meals for others, leave requests (Active Plan required),
+            Today's Tiffin QR/OTP availability (Morning after 4:00 AM IST, Evening after 1:00 PM IST), and purchase-based referrals.
+            Use ONLY the live snapshot below for this customer's own plan/order status.
             Do not disclose Admin ERP controls, internal UPI names, or other customers' data.
         """.trimIndent()
+    }
+
+    private val systemText: String = buildString {
+        append(baseInstruction)
+        if (businessContext.isNotBlank()) {
+            append("\n\n--- LIVE AUTHORIZED FIREBASE SNAPSHOT ---\n")
+            append(businessContext)
+            append("\n--- END SNAPSHOT ---")
+        }
     }
 
     private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
@@ -163,11 +183,17 @@ private fun formatUserFacingAiError(e: Exception): String {
     val lower = raw.lowercase()
     return when {
         "app check" in lower || "403" in lower || "attestation" in lower ->
-            "Firebase App Check verification failed ($raw). Debug build me launch token ya Release build me Firebase Console App Check / reCAPTCHA Enterprise configuration check karein, phir Retry karein."
+            "Firebase App Check / Permission Error ($raw). Verify karein: (1) Debug APK me AI Studio App Check debug token, (2) Release APK me Firebase Console → App Check → reCAPTCHA Enterprise site key & SHA-256 registered ho, (3) Firebase AI Logic enabled ho."
+        "404" in lower || "not found" in lower ->
+            "AI model endpoint unavailable ($raw). Firebase AI Logic provisioning aur internet check karein, phir Retry karein."
+        "network" in lower || "unable to resolve host" in lower || "connect" in lower ->
+            "Network / Firebase connection issue ($raw). Internet connection check karke Retry karein."
         e is TimeoutCancellationException || e is RequestTimeoutException ->
             "AI request timed out. Internet connection check karke Retry karein."
         "quota" in lower || "429" in lower ->
             "AI quota abhi busy hai. Thodi der baad Retry karein."
+        "unauthenticated" in lower || "401" in lower ->
+            "Authentication required ($raw). Logout karke Google Sign-In se dobara login karein."
         else ->
             "AI Error: ${raw.ifBlank { "Request failed. Please retry." }}"
     }
@@ -177,19 +203,33 @@ private fun formatUserFacingAiError(e: Exception): String {
 fun AiAssistantScreen(
     role: String = "customer",
     showTopBar: Boolean = true,
-    onBackClick: (() -> Unit)? = null
+    onBackClick: (() -> Unit)? = null,
+    businessContext: String = ""
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var inputQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
 
-    val aiRunner = remember(role) { RoleAiRunner(role) }
+    val firebaseReady = remember {
+        runCatching {
+            val apps = FirebaseApp.getApps(com.google.firebase.FirebaseApp.getInstance().applicationContext)
+            apps.isNotEmpty() && Firebase.auth.currentUser != null
+        }.getOrDefault(false)
+    }
+    val projectIdText = remember {
+        runCatching { FirebaseApp.getInstance().options.projectId.orEmpty() }.getOrDefault("")
+    }
 
-    val greeting = remember(role) {
+    val aiRunner = remember(role, businessContext) { RoleAiRunner(role, businessContext) }
+
+    val greeting = remember(role, businessContext.isNotBlank()) {
         when (role.lowercase()) {
             "admin", "super_admin" ->
-                "नमस्ते Admin! मैं Balaji Tiffin ERP Assistant हूँ। आप मुझसे फैक्ट्री, प्लान, पेमेंट वेरिफिकेशन, UPI रोटेशन, रेफरल या डिलीवरी मैनेजमेंट से जुड़े प्रश्न पूछ सकते हैं।"
+                if (businessContext.isNotBlank())
+                    "नमस्ते Admin! मैं live Firebase ERP data से जुड़ा Balaji Tiffin AI Assistant हूँ। आज के orders, active customers, pending payments, Morning/Evening delivery, factories, holidays या collection के बारे में पूछें।"
+                else
+                    "नमस्ते Admin! मैं Balaji Tiffin ERP Assistant हूँ। Live Firestore data load होने के बाद मैं वास्तविक संख्या के साथ जवाब दूँगा।"
             "partner", "delivery_partner" ->
                 "नमस्ते Partner! मैं Balaji Tiffin Delivery Assistant हूँ। आप Morning/Evening डिलीवरी, QR/Code वेरिफिकेशन, शिफ्ट टाइमिंग या फैक्ट्री रिक्वेस्ट के बारे में पूछ सकते हैं।"
             else ->
@@ -200,10 +240,13 @@ fun AiAssistantScreen(
     val quickPrompts = remember(role) {
         when (role.lowercase()) {
             "admin", "super_admin" -> listOf(
-                "UPI 10-min rotation kaise kaam karta hai?",
-                "Referral reward reversal kab karein?",
-                "Universal code kab issue karein?",
-                "Pending factory request check list"
+                "आज कितने Tiffin Orders हैं?",
+                "कितने Active Customers हैं?",
+                "कितने Pending Payments हैं?",
+                "आज की कुल Collection कितनी है?",
+                "Morning और Evening Delivery status?",
+                "किस Factory में कितने Customers हैं?",
+                "कितने Customers ने Holiday लिया है?"
             )
             "partner", "delivery_partner" -> listOf(
                 "Morning aur Evening QR timing kya hai?",
@@ -233,6 +276,18 @@ fun AiAssistantScreen(
     fun sendQuery(queryText: String) {
         val trimmed = queryText.trim()
         if (trimmed.isEmpty() || isLoading) return
+        if (!firebaseReady) {
+            chatHistory.add(ChatMessage("User", trimmed))
+            chatHistory.add(
+                ChatMessage(
+                    sender = "AI",
+                    text = "Firebase session connected nahi hai (auth user null ya FirebaseApp uninitialized). Kripya Google Sign-In se dobara login karein.",
+                    isError = true,
+                    retryQuery = trimmed
+                )
+            )
+            return
+        }
         inputQuery = ""
         chatHistory.add(ChatMessage("User", trimmed))
         val streamingIdx = chatHistory.size
@@ -302,15 +357,32 @@ fun AiAssistantScreen(
                 onBackClick = { onBackClick?.invoke() },
                 actions = {
                     SoftTag(
-                        text = roleLabel,
-                        backgroundColor = TagMintBg,
-                        contentColor = TagMintFg,
+                        text = if (firebaseReady) "$roleLabel · Live" else "$roleLabel · Offline",
+                        backgroundColor = if (firebaseReady) TagMintBg else StatusErrorBg,
+                        contentColor = if (firebaseReady) TagMintFg else StatusErrorFg,
                         icon = Icons.Outlined.AutoAwesome
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                 }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            if (role.equals("admin", true) || role.equals("super_admin", true)) {
+                Surface(
+                    color = if (firebaseReady) EmeraldSoft else StatusErrorBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (firebaseReady) {
+                            "Authorized Admin Snapshot Connected${if (projectIdText.isNotBlank()) " ($projectIdText)" else ""} · Live Firestore metrics attached."
+                        } else {
+                            "Firebase session disconnected — please sign in again with an authorized Super Admin Google account."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (firebaseReady) EmeraldDarkText else StatusErrorFg,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         Row(

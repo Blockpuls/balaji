@@ -563,6 +563,12 @@ fun PartnerVerifyScreen(
         eligibleOrders.firstOrNull { it.id == selectedOrderId } ?: eligibleOrders.firstOrNull()
     }
     var codeInput by remember(activeOrder?.id) { mutableStateOf("") }
+    val verifyContext = LocalContext.current
+    DisposableEffect(Unit) {
+        val window = (verifyContext as? android.app.Activity)?.window
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
 
     Column(
         modifier = Modifier
@@ -586,7 +592,7 @@ fun PartnerVerifyScreen(
                 Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.QrCodeScanner, contentDescription = "QR info", tint = UrgentOrange)
                     Text(
-                        text = "Camera QR scanning requires CameraX (locked in protected Gradle config). Enter the customer's daily delivery code or QR token below to verify atomically.",
+                        text = "Screen Awake ON. CameraX locked in protected Gradle config — USB/Bluetooth QR wedge scanner ya manual code entry se atomically verify karein.",
                         style = MaterialTheme.typography.bodySmall,
                         color = UrgentOrange
                     )

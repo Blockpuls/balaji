@@ -150,6 +150,8 @@ data class PaymentRecord(
     val utr: String = "",
     val proofNote: String = "",
     val screenshotNote: String = "",
+    val screenshotUrl: String = "", // Only real uploaded HTTPS URLs; never raw local device URIs
+    val paymentMethod: String = "UPI", // UPI_QR, DIRECT_UPI, Manual
     val assignedUpiDocId: String = "",
     val assignedUpiId: String = "",
     val assignedUpiAccountName: String = "",
@@ -176,6 +178,7 @@ data class PaymentRecord(
 data class LeaveRequest(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val subscriptionId: String = "",
     val startDate: String = "",
     val endDate: String = "",
     val shift: String = "Both",

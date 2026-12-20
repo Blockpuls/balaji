@@ -277,7 +277,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Leave / Holiday requests
+    // Leave / Holiday requests — backend-enforced Active Subscription validation
     match /leave_requests/{leaveId} {
       allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
       allow create: if isAuthenticated() &&
@@ -285,7 +285,12 @@ service cloud.firestore {
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'Pending' &&
         request.resource.data.startDate is string &&
-        request.resource.data.startDate.size() > 0;
+        request.resource.data.startDate.size() > 0 &&
+        request.resource.data.subscriptionId is string &&
+        request.resource.data.subscriptionId.size() > 0 &&
+        exists(/databases/$(database)/documents/subscriptions/$(request.resource.data.subscriptionId)) &&
+        get(/databases/$(database)/documents/subscriptions/$(request.resource.data.subscriptionId)).data.userId == request.auth.uid &&
+        get(/databases/$(database)/documents/subscriptions/$(request.resource.data.subscriptionId)).data.status == 'Active';
       allow update: if isSuperAdmin();
       allow delete: if false;
     }

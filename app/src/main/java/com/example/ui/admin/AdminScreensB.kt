@@ -1,7 +1,12 @@
 package com.example.ui.admin
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,10 +19,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.customer.ActionBanner
@@ -53,11 +61,88 @@ fun AdminPlansScreen(
         var ePartnerReward by remember { mutableStateOf(if (p.eveningPartnerReward > 0) p.eveningPartnerReward.toInt().toString() else "0") }
         var holidayRules by remember { mutableStateOf(p.holidayRules) }
         var active by remember { mutableStateOf(p.active) }
+        var photoUrlInput by remember { mutableStateOf(p.photoUrl) }
+        var localPickedPlanUri by remember { mutableStateOf<Uri?>(null) }
+
+        val planImagePicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) localPickedPlanUri = uri
+        }
+
+        val previewModel: Any? = localPickedPlanUri
+            ?: photoUrlInput.trim().takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text(if (p.id.isBlank()) "Create Tiffin Plan" else "Edit Plan", fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Plan Photo Upload / Preview / Change / Remove Section
+                    Text("Plan Image", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(EmeraldSoft)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (previewModel != null) {
+                            AsyncImage(
+                                model = previewModel,
+                                contentDescription = "Tiffin plan preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(32.dp))
+                                Text("No plan image yet", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedEmeraldPill(
+                            text = if (previewModel != null) "Change Image" else "Pick Image",
+                            icon = Icons.Outlined.PhotoLibrary,
+                            onClick = {
+                                planImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        )
+                        if (previewModel != null) {
+                            OutlinedEmeraldPill(
+                                text = "Remove",
+                                icon = Icons.Outlined.DeleteOutline,
+                                accentColor = ErrorRed,
+                                borderColor = ErrorRed.copy(alpha = 0.4f),
+                                onClick = {
+                                    localPickedPlanUri = null
+                                    photoUrlInput = ""
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = photoUrlInput,
+                        onValueChange = { photoUrlInput = it },
+                        label = { Text("Plan Image HTTPS URL (Cross-device)") },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (localPickedPlanUri != null) {
+                        Surface(color = StatusWarnBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "Firebase Storage configured nahi hai (protected app/build.gradle.kts). Gallery image sirf is device par preview ho rahi hai — sabhi devices par dikhane ke liye HTTPS Image URL paste karein ya Firebase Storage enable karein. Local path save nahi hoga.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusWarnFg,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Plan Name") }, singleLine = true)
                     OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") })
                     OutlinedTextField(value = mealDetails, onValueChange = { mealDetails = it }, label = { Text("Meal Details") })
@@ -92,9 +177,14 @@ fun AdminPlansScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    // Never save a raw local device content:// URI as a permanent cross-device URL
+                    val safeRemotePhotoUrl = photoUrlInput.trim().takeIf {
+                        it.startsWith("http://", true) || it.startsWith("https://", true)
+                    }.orEmpty()
                     onSavePlan(
                         p.copy(
                             name = name, description = desc, mealDetails = mealDetails,
+                            photoUrl = safeRemotePhotoUrl,
                             price = price.toDoubleOrNull() ?: 0.0,
                             durationDays = days.toIntOrNull() ?: 30,
                             totalMeals = meals.toIntOrNull() ?: 0,
@@ -129,11 +219,37 @@ fun AdminPlansScreen(
                     val count = subscriptions.count { it.planId == p.id && it.status == "Active" }
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                StatusChip(if (p.active) "Active" else "Inactive")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(EmeraldSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (p.photoUrl.startsWith("http://", true) || p.photoUrl.startsWith("https://", true)) {
+                                        AsyncImage(
+                                            model = p.photoUrl,
+                                            contentDescription = p.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText)
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        StatusChip(if (p.active) "Active" else "Inactive")
+                                    }
+                                    Text("₹${"%.0f".format(p.price)} · ${p.durationDays} days · ${p.shift} shift · $count active subs", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                                }
                             }
-                            Text("₹${"%.0f".format(p.price)} · ${p.durationDays} days · ${p.shift} shift · $count active subs", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
                             if (p.mealDetails.isNotBlank()) Text(p.mealDetails, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedEmeraldPill("Edit Plan", icon = Icons.Outlined.Edit, onClick = { editing = p })
                         }
@@ -368,9 +484,10 @@ fun AdminPaymentsScreen(
                                 StatusChip(p.status)
                             }
                             Text("₹${"%.2f".format(p.amount)} · ${p.planName} · UTR: ${p.utr}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                            if (p.receiptNumber.isNotBlank()) Text("Receipt: ${p.receiptNumber} · Type: ${p.type}", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
+                            if (p.receiptNumber.isNotBlank() || p.paymentMethod.isNotBlank()) Text("Method: ${p.paymentMethod.ifBlank { p.type }}" + if (p.receiptNumber.isNotBlank()) " · Receipt: ${p.receiptNumber}" else "", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
                             if (p.rejectionReason.isNotBlank()) Text("Reason: ${p.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = ErrorRed)
                             if (p.proofNote.isNotBlank()) Text("Proof note: ${p.proofNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (p.screenshotNote.isNotBlank()) Text("Screenshot: ${p.screenshotNote}", style = MaterialTheme.typography.labelSmall, color = StatusWarnFg)
                             if (p.status == "Pending" && !isBusy) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedEmeraldPill("Reject", accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { rejectTarget = p })

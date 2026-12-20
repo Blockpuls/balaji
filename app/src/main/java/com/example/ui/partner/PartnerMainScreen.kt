@@ -84,7 +84,22 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
 
     if (showAiScreen) {
         BackHandler { showAiScreen = false }
-        AiAssistantScreen(role = "delivery_partner", onBackClick = { showAiScreen = false })
+        val partnerContext = remember(partnerProfile, orders) {
+            val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+            val todayOrders = orders.filter { it.dateString == today || it.dateString.isBlank() }
+            """
+                Partner Status: ${partnerProfile?.status ?: "Unknown"}
+                Assigned Factory: ${partnerProfile?.assignedFactoryName.orEmpty().ifBlank { "None" }}
+                Today ($today) Assigned Orders: ${todayOrders.size}
+                Morning: ${todayOrders.count { it.shift.equals("Morning", true) && it.status.equals("Completed", true) }} done / ${todayOrders.count { it.shift.equals("Morning", true) }} total
+                Evening: ${todayOrders.count { it.shift.equals("Evening", true) && it.status.equals("Completed", true) }} done / ${todayOrders.count { it.shift.equals("Evening", true) }} total
+            """.trimIndent()
+        }
+        AiAssistantScreen(
+            role = "delivery_partner",
+            onBackClick = { showAiScreen = false },
+            businessContext = partnerContext
+        )
         return
     }
 

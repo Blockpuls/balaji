@@ -37,6 +37,10 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     val auditLogs: StateFlow<List<AdminAuditLog>> = repo.observeAuditLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val featureConfig: StateFlow<CustomerFeatureConfig> = repo.observeFeatureConfig().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CustomerFeatureConfig())
     val referralRate: StateFlow<Double> = repo.observeReferralRate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 8.0)
+    val notifications: StateFlow<List<AppNotification>> = repo.observeNotifications().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val upiAccounts: StateFlow<List<UpiAccount>> = repo.observeUpiAccounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val upiAdminMeta: StateFlow<List<UpiAccountAdminMeta>> = repo.observeUpiAdminMeta().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val universalCodes: StateFlow<List<UniversalCode>> = repo.observeUniversalCodes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -65,8 +69,19 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     fun convertRole(uid: String, email: String, newRole: String, prevRole: String) =
         launchAction("Role updated to $newRole.") { repo.convertUserRole(uid, email, newRole, prevRole) }
 
-    fun updatePartner(partnerUid: String, status: String, factory: com.example.data.Factory?, routes: String, rate: Double, pinEnabled: Boolean, prevSummary: String, reason: String = "") =
-        launchAction("Partner updated & synced.") { repo.updatePartnerAssignment(partnerUid, status, factory, routes, rate, pinEnabled, prevSummary, reason) }
+    fun updatePartner(
+        partnerUid: String,
+        status: String,
+        factory: com.example.data.Factory?,
+        routes: String,
+        rate: Double,
+        pinEnabled: Boolean,
+        prevSummary: String,
+        reason: String = "",
+        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() })
+    ) = launchAction("Partner updated & synced.") {
+        repo.updatePartnerAssignment(partnerUid, status, factory, routes, rate, pinEnabled, prevSummary, reason, assignedFactoryIds)
+    }
 
     fun resetPartnerPin(partnerUid: String) =
         launchAction("Shift PIN reset.") { repo.resetPartnerShiftPin(partnerUid) }
@@ -79,6 +94,9 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
 
     fun resolveFactoryRequest(reqId: String, partnerId: String, status: String, reply: String) =
         launchAction("Factory request marked $status.") { repo.resolveFactoryRequest(reqId, partnerId, status, reply) }
+
+    fun approveFactoryAddRequest(req: FactoryRequest, note: String = "") =
+        launchAction("Factory approved, created & linked!") { repo.approveFactoryAddRequest(req, note) }
 
     fun saveFactory(factory: com.example.data.Factory) =
         launchAction("Factory saved.") { repo.saveFactory(factory) }
@@ -131,8 +149,32 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     fun updateReferralStatus(rec: ReferralRecord, status: String) =
         launchAction("Referral marked $status.") { repo.updateReferralStatus(rec, status) }
 
+    fun createOfficialReview(category: String, rating: Int, comment: String) =
+        launchAction("Official Admin review published.") { repo.createOfficialAdminReview(category, rating, comment) }
+
     fun moderateReview(rev: FoodReview, status: String, hidden: Boolean, reply: String) =
         launchAction("Review updated.") { repo.moderateReview(rev, status, hidden, reply) }
+
+    fun removeReview(rev: FoodReview, reason: String) =
+        launchAction("Review removed with audit log.") { repo.removeReviewWithReason(rev, reason) }
+
+    fun saveUpiAccount(id: String, internalName: String, upiId: String, accountName: String, qrImageUrl: String, active: Boolean, sequence: Int) =
+        launchAction("UPI account saved & synced.") { repo.saveUpiAccount(id, internalName, upiId, accountName, qrImageUrl, active, sequence) }
+
+    fun saveUniversalCode(code: String, ownerUserId: String, ownerName: String, allowedFactoryIds: List<String>, maxUses: Int, expiryDays: Int, note: String) =
+        launchAction("Universal code created.") { repo.saveUniversalCode(code, ownerUserId, ownerName, allowedFactoryIds, maxUses, expiryDays, note) }
+
+    fun updateUniversalCodeStatus(codeId: String, active: Boolean, revoked: Boolean) =
+        launchAction("Universal code updated.") { repo.updateUniversalCodeStatus(codeId, active, revoked) }
+
+    fun markNotificationRead(uid: String, notif: AppNotification) {
+        viewModelScope.launch { repo.markNotificationRead(uid, notif) }
+    }
+
+    fun markAllNotificationsRead(uid: String, alreadyReadIds: Set<String>) =
+        launchAction("All notifications marked as read.") {
+            repo.markAllNotificationsRead(uid, notifications.value, alreadyReadIds).map { }
+        }
 
     fun resolveTicket(ticket: SupportTicket, status: String, reply: String) =
         launchAction("Ticket marked $status.") { repo.resolveSupportTicket(ticket, status, reply) }

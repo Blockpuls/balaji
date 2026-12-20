@@ -154,6 +154,36 @@ class CustomerRepository(private val db: FirebaseFirestore) {
             firestore.collection("menu")
         }
 
+    fun observeFactories(): Flow<List<Factory>> =
+        observeQuery("factories") { firestore ->
+            firestore.collection("factories").whereEqualTo("active", true)
+        }
+
+    fun observeUpiAccounts(): Flow<List<UpiAccount>> =
+        observeQuery("upi_accounts") { firestore ->
+            firestore.collection("upi_accounts").whereEqualTo("active", true)
+        }
+
+    fun observeNotificationReads(uid: String): Flow<List<NotificationReadReceipt>> =
+        observeQuery("notification_reads") { firestore ->
+            firestore.collection("notification_reads").whereEqualTo("userId", uid)
+        }
+
+    fun observeMyFactoryRequests(uid: String): Flow<List<FactoryRequest>> =
+        observeQuery("factory_requests") { firestore ->
+            firestore.collection("factory_requests").whereEqualTo("requesterId", uid)
+        }
+
+    fun observeMyUniversalCodes(uid: String): Flow<List<UniversalCode>> =
+        observeQuery("universal_codes") { firestore ->
+            firestore.collection("universal_codes").whereEqualTo("ownerUserId", uid)
+        }
+
+    fun observeBeneficiaryDeliveries(uid: String): Flow<List<DeliveryOrder>> =
+        observeQuery("delivery_orders") { firestore ->
+            firestore.collection("delivery_orders").whereEqualTo("bookedByUserId", uid)
+        }
+
     suspend fun updateCustomerProfile(
         uid: String,
         displayName: String,
@@ -319,14 +349,188 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         Unit
     }.onFailure { if (it is CancellationException) throw it }
 
+    suspend fun saveCustomerLocation(
+        uid: String,
+        latitude: Double,
+        longitude: Double
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        db.collection("users").document(verifiedUid).update(
+            hashMapOf<String, Any>(
+                "latitude" to latitude,
+                "longitude" to longitude,
+                "locationCaptured" to true
+            )
+        ).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun submitFactoryAddRequest(
+        uid: String,
+        requesterName: String,
+        factoryName: String,
+        address: String,
+        city: String,
+        pinCode: String,
+        contactPhone: String,
+        latitude: Double,
+        longitude: Double,
+        existingFactories: List<Factory>
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val cleanName = factoryName.trim()
+        val cleanAddr = address.trim()
+        require(cleanName.length >= 2) { "Factory name daalein." }
+        require(cleanAddr.length >= 4) { "Factory ka poora address daalein." }
+
+        val normNew = com.example.util.TimeAndUpiUtils.normalizeAddressKey(cleanAddr, city, pinCode)
+        val dupFactory = existingFactories.firstOrNull { f ->
+            val normExisting = com.example.util.TimeAndUpiUtils.normalizeAddressKey(f.address, f.city, f.pinCode)
+            val nameMatch = f.name.trim().equals(cleanName, ignoreCase = true)
+            val addrMatch = normNew.isNotBlank() && normExisting == normNew
+            val coordMatch = com.example.util.TimeAndUpiUtils.distanceMeters(latitude, longitude, f.latitude, f.longitude) < 100.0
+            nameMatch || addrMatch || coordMatch
+        }
+        require(dupFactory == null) {
+            "Yeh factory pehle se listed hai: ${dupFactory?.name}. List se select karein."
+        }
+
+        val payload = hashMapOf<String, Any>(
+            "requesterId" to verifiedUid,
+            "requesterRole" to "customer",
+            "partnerId" to "",
+            "partnerName" to requesterName.trim(),
+            "factoryId" to "",
+            "factoryName" to cleanName,
+            "address" to cleanAddr,
+            "city" to city.trim().ifBlank { "Jaipur" },
+            "pinCode" to pinCode.trim().ifBlank { "303007" },
+            "contactPhone" to contactPhone.trim(),
+            "latitude" to latitude,
+            "longitude" to longitude,
+            "requestType" to "Add Factory",
+            "requestedQty" to 0,
+            "description" to "Factory add request: $cleanName, $cleanAddr",
+            "status" to "Pending",
+            "adminResponse" to "",
+            "rejectionReason" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("factory_requests").add(payload).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun submitPaymentRequestExtended(
+        uid: String,
+        plan: SubscriptionPlan?,
+        selectedDurationDays: Int,
+        selectedShift: String,
+        mealQuantity: Int,
+        amount: Double,
+        expectedAmountSnapshot: Double,
+        utr: String,
+        proofNote: String,
+        screenshotNote: String,
+        assignedUpi: UpiAccount?,
+        beneficiaryName: String = "",
+        beneficiaryPhone: String = "",
+        beneficiaryFactoryId: String = "",
+        beneficiaryFactoryName: String = "",
+        beneficiaryAddress: String = "",
+        universalCodeId: String = ""
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val cleanUtr = utr.trim()
+        require(amount > 0.0) { "Amount must be greater than ₹0." }
+        require(cleanUtr.length >= 4) { "Please enter a valid UTR / transaction reference." }
+
+        val existing = db.collection("payments")
+            .whereEqualTo("userId", verifiedUid)
+            .whereEqualTo("utr", cleanUtr)
+            .get()
+            .await()
+        require(existing.isEmpty) { "This UTR number has already been submitted." }
+
+        val data = hashMapOf<String, Any>(
+            "userId" to verifiedUid,
+            "planId" to (plan?.id ?: ""),
+            "planName" to (plan?.name ?: "Custom Plan"),
+            "shift" to selectedShift.ifBlank { plan?.shift ?: "Both" },
+            "durationDays" to selectedDurationDays.coerceAtLeast(1),
+            "selectedDurationDays" to selectedDurationDays.coerceAtLeast(1),
+            "mealQuantity" to mealQuantity.coerceAtLeast(1),
+            "amount" to amount,
+            "expectedAmountSnapshot" to expectedAmountSnapshot,
+            "utr" to cleanUtr,
+            "proofNote" to proofNote.trim(),
+            "screenshotNote" to screenshotNote.trim(),
+            "assignedUpiDocId" to (assignedUpi?.id ?: ""),
+            "assignedUpiId" to (assignedUpi?.upiId ?: ""),
+            "assignedUpiAccountName" to (assignedUpi?.accountName ?: ""),
+            "beneficiaryName" to beneficiaryName.trim(),
+            "beneficiaryPhone" to beneficiaryPhone.trim(),
+            "beneficiaryFactoryId" to beneficiaryFactoryId.trim(),
+            "beneficiaryFactoryName" to beneficiaryFactoryName.trim(),
+            "beneficiaryAddress" to beneficiaryAddress.trim(),
+            "universalCodeId" to universalCodeId.trim(),
+            "status" to "Pending",
+            "type" to "UPI",
+            "rejectionReason" to "",
+            "verifiedBy" to "",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("payments").add(data).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
     suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
-        if (notification.userId == verifiedUid && !notification.isRead && notification.id.isNotBlank()) {
+        if (notification.id.isBlank()) return@runCatching
+        if (notification.userId == verifiedUid && !notification.isRead) {
             db.collection("notifications").document(notification.id)
                 .update("isRead", true)
                 .await()
         }
+        val receiptRef = db.collection("notification_reads").document("${verifiedUid}_${notification.id}")
+        receiptRef.set(
+            hashMapOf(
+                "userId" to verifiedUid,
+                "notificationId" to notification.id,
+                "readAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
         Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun markAllNotificationsRead(
+        uid: String,
+        notifications: List<AppNotification>,
+        alreadyReadIds: Set<String>
+    ): Result<Int> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val targets = notifications.filter { n ->
+            n.id.isNotBlank() && !alreadyReadIds.contains(n.id) &&
+                !(n.userId == verifiedUid && n.isRead)
+        }
+        if (targets.isEmpty()) return@runCatching 0
+        val batch = db.batch()
+        targets.take(450).forEach { n ->
+            if (n.userId == verifiedUid && !n.isRead) {
+                batch.update(db.collection("notifications").document(n.id), "isRead", true)
+            }
+            val receiptRef = db.collection("notification_reads").document("${verifiedUid}_${n.id}")
+            batch.set(
+                receiptRef,
+                hashMapOf(
+                    "userId" to verifiedUid,
+                    "notificationId" to n.id,
+                    "readAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit().await()
+        targets.size
     }.onFailure { if (it is CancellationException) throw it }
 
     companion object {

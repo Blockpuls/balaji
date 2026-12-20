@@ -317,11 +317,22 @@ fun AdminReviewsScreen(
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
     onModerate: (FoodReview, String, Boolean, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onCreateOfficial: (String, Int, String) -> Unit = { _, _, _ -> },
+    onRemove: (FoodReview, String) -> Unit = { _, _ -> }
 ) {
     var filterTab by remember { mutableStateOf(0) }
     var replyTarget by remember { mutableStateOf<FoodReview?>(null) }
+    var removeTarget by remember { mutableStateOf<FoodReview?>(null) }
+    var showOfficialDialog by remember { mutableStateOf(false) }
     val filtered = reviews.filter { filterTab == 0 || (filterTab == 1 && it.category.equals("Food", true)) || (filterTab == 2 && it.category.equals("Service", true)) }
+
+    if (showOfficialDialog) {
+        AdminOfficialReviewDialog(
+            onDismiss = { showOfficialDialog = false },
+            onPublish = onCreateOfficial
+        )
+    }
 
     replyTarget?.let { rev ->
         var reply by remember { mutableStateOf(rev.adminReply) }
@@ -334,8 +345,33 @@ fun AdminReviewsScreen(
         )
     }
 
+    removeTarget?.let { rev ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove Review (Audited)", fontWeight = FontWeight.Bold) },
+            text = { OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Removal Reason *") }) },
+            confirmButton = {
+                TextButton(
+                    enabled = reason.trim().length >= 3,
+                    onClick = { onRemove(rev, reason); removeTarget = null }
+                ) { Text("Remove", fontWeight = FontWeight.Bold, color = ErrorRed) }
+            },
+            dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("Cancel") } }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        RoleTopBar(title = "Reviews", showBack = true, onBackClick = onBack)
+        RoleTopBar(
+            title = "Reviews",
+            showBack = true,
+            onBackClick = onBack,
+            actions = {
+                TextButton(onClick = { showOfficialDialog = true }) {
+                    Text("+ Official", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                }
+            }
+        )
         CustomerFeedbackBanner(banner, onDismissBanner)
         UnderlinedTabStrip(listOf("All", "Food", "Service"), filterTab, { filterTab = it })
         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -343,15 +379,27 @@ fun AdminReviewsScreen(
             else filtered.sortedByDescending { it.createdAt }.forEach { rev ->
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${rev.userName} · ${"★".repeat(rev.rating)} (${rev.category})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            StatusChip(if (rev.hidden) "Hidden" else rev.status)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${rev.userName} · ${"★".repeat(rev.rating)} (${rev.category})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusChip(if (rev.removed) "Removed" else if (rev.hidden) "Hidden" else rev.status)
+                        }
+                        if (rev.isOfficialAdminReview) {
+                            SoftTag("Official Admin Review", TagMintBg, TagMintFg)
                         }
                         Text(rev.comment, style = MaterialTheme.typography.bodySmall)
+                        if (rev.removedReason.isNotBlank()) Text("Removed reason: ${rev.removedReason}", style = MaterialTheme.typography.labelSmall, color = ErrorRed)
                         if (rev.adminReply.isNotBlank()) Text("Admin: ${rev.adminReply}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedEmeraldPill("Reply / Approve", onClick = { replyTarget = rev })
-                            OutlinedEmeraldPill(if (rev.hidden) "Restore" else "Hide", accentColor = ErrorRed, onClick = { onModerate(rev, rev.status, !rev.hidden, rev.adminReply) })
+                            OutlinedEmeraldPill(if (rev.hidden) "Restore" else "Hide", onClick = { onModerate(rev, if (rev.hidden) "Approved" else "Hidden", !rev.hidden, rev.adminReply) })
+                            if (!rev.removed) {
+                                OutlinedEmeraldPill("Remove", accentColor = ErrorRed, onClick = { removeTarget = rev })
+                            }
                         }
                     }
                 }

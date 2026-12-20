@@ -17,11 +17,18 @@ data class UserProfile(
     val phone: String = "",
     val address: String = "",
     val photoUrl: String = "",
+    val factoryId: String = "",
     val factoryName: String = "",
     val factoryGate: String = "",
+    val assignedFactoryId: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationCaptured: Boolean = false,
     val referralCode: String = "",
     val referredBy: String = "",
+    val registrationCompleted: Boolean = true,
     val walletBalance: Double = 0.0,
+    val referralEarnings: Double = 0.0,
     val accountStatus: String = "Active", // Active, Deactivated, Blocked
     @ServerTimestamp val createdAt: Date? = null
 )
@@ -33,6 +40,7 @@ data class SubscriptionPlan(
     val name: String = "",
     val description: String = "",
     val mealDetails: String = "",
+    val photoUrl: String = "",
     val durationDays: Int = 30,
     val totalMeals: Int = 0,
     val price: Double = 0.0,
@@ -41,6 +49,14 @@ data class SubscriptionPlan(
     val eveningAvailable: Boolean = true,
     val morningTiming: String = "12:30 PM – 2:00 PM",
     val eveningTiming: String = "7:00 PM – 9:00 PM",
+    val applicableFactoryIds: List<String> = emptyList(), // empty = all factories
+    val customerReferralReward: Double = 0.0,
+    val partnerReferralReward: Double = 0.0,
+    val morningCustomerReward: Double = 0.0,
+    val eveningCustomerReward: Double = 0.0,
+    val morningPartnerReward: Double = 0.0,
+    val eveningPartnerReward: Double = 0.0,
+    val displayOrder: Int = 0,
     val holidayRules: String = "",
     val badge: String = "",
     val active: Boolean = true
@@ -61,8 +77,21 @@ data class CustomerSubscription(
     val renewalCount: Int = 0,
     val status: String = "Pending", // Active, Pending, Rejected, Expired, Cancelled
     val endDateString: String = "",
+    val purchaseDateString: String = "",
     val planPrice: Double = 0.0,
     val durationDays: Int = 30,
+    val selectedDurationDays: Int = 30,
+    val mealQuantity: Int = 1,
+    val totalPayable: Double = 0.0,
+    val referralRewardSnapshot: Double = 0.0,
+    val beneficiaryName: String = "",
+    val beneficiaryPhone: String = "",
+    val beneficiaryFactoryId: String = "",
+    val beneficiaryFactoryName: String = "",
+    val beneficiaryAddress: String = "",
+    val beneficiaryLat: Double = 0.0,
+    val beneficiaryLng: Double = 0.0,
+    val universalCodeId: String = "",
     val holidayRules: String = "",
     val morningTiming: String = "12:30 PM – 2:00 PM",
     val eveningTiming: String = "7:00 PM – 9:00 PM",
@@ -75,14 +104,22 @@ data class CustomerSubscription(
 data class DeliveryOrder(
     @DocumentId val id: String = "",
     val customerId: String = "",
+    val bookedByUserId: String = "",
     val customerName: String = "",
     val customerPhone: String = "",
     val customerAddress: String = "",
+    val customerLat: Double = 0.0,
+    val customerLng: Double = 0.0,
+    val beneficiaryName: String = "",
+    val beneficiaryPhone: String = "",
     val factoryId: String = "",
     val factory: String = "",
     val gate: String = "",
     val shift: String = "Morning", // Morning, Evening
     val mealDetails: String = "",
+    val quantity: Int = 1,
+    val groupCode: String = "", // shared code for same-factory multi-beneficiary batch verification
+    val universalCodeId: String = "", // approved universal code for different-factory booking
     val instructions: String = "",
     val assignedPartnerId: String = "",
     val partnerName: String = "",
@@ -106,9 +143,22 @@ data class PaymentRecord(
     val planName: String = "",
     val shift: String = "Both",
     val durationDays: Int = 30,
+    val selectedDurationDays: Int = 30,
+    val mealQuantity: Int = 1,
     val amount: Double = 0.0,
+    val expectedAmountSnapshot: Double = 0.0,
     val utr: String = "",
     val proofNote: String = "",
+    val screenshotNote: String = "",
+    val assignedUpiDocId: String = "",
+    val assignedUpiId: String = "",
+    val assignedUpiAccountName: String = "",
+    val beneficiaryName: String = "",
+    val beneficiaryPhone: String = "",
+    val beneficiaryFactoryId: String = "",
+    val beneficiaryFactoryName: String = "",
+    val beneficiaryAddress: String = "",
+    val universalCodeId: String = "",
     val status: String = "Pending", // Pending, Approved, Rejected, Refunded
     val type: String = "UPI", // UPI, Manual, Refund, Adjustment
     val rejectionReason: String = "",
@@ -154,12 +204,16 @@ data class FoodReview(
     @DocumentId val id: String = "",
     val userId: String = "",
     val userName: String = "",
+    val authorRole: String = "customer", // customer, super_admin
+    val isOfficialAdminReview: Boolean = false,
     val category: String = "Food", // Food, Service
     val rating: Int = 5,
     val comment: String = "",
-    val status: String = "Pending", // Pending, Approved, Rejected, Hidden
+    val status: String = "Pending", // Pending, Approved, Rejected, Hidden, Removed
     val adminReply: String = "",
     val hidden: Boolean = false,
+    val removed: Boolean = false,
+    val removedReason: String = "",
     @ServerTimestamp val createdAt: Date? = null,
     @ServerTimestamp val updatedAt: Date? = null
 )
@@ -170,6 +224,7 @@ data class WalletTransaction(
     @DocumentId val id: String = "",
     val userId: String = "",
     val type: String = "CREDIT", // CREDIT, DEBIT
+    val category: String = "WALLET", // WALLET, REFERRAL, REFUND_REVERSAL
     val amount: Double = 0.0,
     val title: String = "",
     val referenceId: String = "",
@@ -180,14 +235,24 @@ data class WalletTransaction(
 @IgnoreExtraProperties
 data class AppNotification(
     @DocumentId val id: String = "",
-    val userId: String = "", // Specific UID or "ALL"
+    val userId: String = "", // Specific UID, "ALL", or "PARTNERS"
     val title: String = "",
     val body: String = "",
-    val type: String = "general", // subscription, payment, delivery, holiday, support, announcement
+    val type: String = "general", // subscription, payment, delivery, holiday, support, announcement, referral, menu, beneficiary
+    val dedupeKey: String = "",
     @get:PropertyName("isRead")
     @PropertyName("isRead")
     val isRead: Boolean = false,
     @ServerTimestamp val createdAt: Date? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class NotificationReadReceipt(
+    @DocumentId val id: String = "", // "{uid}_{notifId}"
+    val userId: String = "",
+    val notificationId: String = "",
+    @ServerTimestamp val readAt: Date? = null
 )
 
 @Keep
@@ -270,9 +335,16 @@ data class ReferralRecord(
     val referrerType: String = "customer", // customer, delivery_partner
     val referredUserId: String = "",
     val referredUserName: String = "",
+    val paymentId: String = "",
+    val planId: String = "",
+    val planName: String = "",
+    val shift: String = "Both",
+    val durationDays: Int = 30,
     val renewalCount: Int = 0,
     val commissionEarned: Double = 8.0,
-    val status: String = "Credited",
+    val entryType: String = "CREDIT", // CREDIT, REVERSAL
+    val reason: String = "",
+    val status: String = "Credited", // Credited, Reversed
     @ServerTimestamp val createdAt: Date? = null
 )
 
@@ -280,7 +352,8 @@ data class ReferralRecord(
 @IgnoreExtraProperties
 data class ReferralSettings(
     @DocumentId val id: String = "config",
-    val commissionPerRenewal: Double = 8.0
+    val commissionPerRenewal: Double = 8.0,
+    val partnerCommissionPerRenewal: Double = 10.0
 )
 
 @Keep
@@ -294,6 +367,7 @@ data class DeliveryPartnerProfile(
     val assignedFactoryId: String = "",
     val assignedFactoryName: String = "",
     val assignedFactoryLocation: String = "",
+    val assignedFactoryIds: List<String> = emptyList(),
     val assignedRoutes: String = "",
     val morningTiming: String = "12:30 PM – 2:00 PM",
     val eveningTiming: String = "7:00 PM – 9:00 PM",
@@ -308,15 +382,25 @@ data class DeliveryPartnerProfile(
 @IgnoreExtraProperties
 data class FactoryRequest(
     @DocumentId val id: String = "",
+    val requesterId: String = "",
+    val requesterRole: String = "delivery_partner", // customer, delivery_partner
     val partnerId: String = "",
     val partnerName: String = "",
     val factoryId: String = "",
     val factoryName: String = "",
-    val requestType: String = "Tiffin Quantity", // Tiffin Quantity, Insufficient Meal, Delivery Issue, Operational Issue
+    val address: String = "",
+    val city: String = "Jaipur",
+    val pinCode: String = "303007",
+    val contactPhone: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val requestType: String = "Tiffin Quantity", // Add Factory, Tiffin Quantity, Insufficient Meal, Delivery Issue, Operational Issue
     val requestedQty: Int = 0,
     val description: String = "",
     val status: String = "Pending", // Pending, Approved, Rejected, Completed
     val adminResponse: String = "",
+    val rejectionReason: String = "",
+    val createdFactoryId: String = "",
     @ServerTimestamp val createdAt: Date? = null,
     @ServerTimestamp val updatedAt: Date? = null
 )
@@ -354,6 +438,8 @@ data class VerificationLog(
     val customerId: String = "",
     val factoryId: String = "",
     val deliveryOrderId: String = "",
+    val groupCode: String = "",
+    val verifiedQuantity: Int = 1,
     val dateString: String = "",
     val shift: String = "",
     val result: String = "FAILED", // SUCCESS, FAILED
@@ -367,9 +453,14 @@ data class Factory(
     @DocumentId val id: String = "",
     val name: String = "",
     val address: String = "",
+    val city: String = "Jaipur",
+    val pinCode: String = "303007",
     val location: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
     val contactName: String = "",
     val contactPhone: String = "",
+    val assignedPartnerIds: List<String> = emptyList(),
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Date? = null,
     @ServerTimestamp val updatedAt: Date? = null
@@ -403,5 +494,46 @@ data class AdminAuditLog(
     val newValue: String = "",
     val reason: String = "",
     val referenceId: String = "",
+    @ServerTimestamp val createdAt: Date? = null
+)
+
+/** Public-safe UPI entry rotated every 10 minutes. Internal admin label lives in upi_accounts_admin. */
+@Keep
+@IgnoreExtraProperties
+data class UpiAccount(
+    @DocumentId val id: String = "",
+    val upiId: String = "",
+    val accountName: String = "",
+    val qrImageUrl: String = "",
+    val active: Boolean = true,
+    val sequence: Int = 1,
+    @ServerTimestamp val createdAt: Date? = null
+)
+
+/** Admin-only metadata for a UPI account so internalName is never exposed to customers. */
+@Keep
+@IgnoreExtraProperties
+data class UpiAccountAdminMeta(
+    @DocumentId val id: String = "",
+    val internalName: String = "",
+    val adminNotes: String = "",
+    @ServerTimestamp val updatedAt: Date? = null
+)
+
+/** Admin-approved Universal Code for cross-factory beneficiary bookings. */
+@Keep
+@IgnoreExtraProperties
+data class UniversalCode(
+    @DocumentId val id: String = "",
+    val code: String = "",
+    val ownerUserId: String = "",
+    val ownerName: String = "",
+    val allowedFactoryIds: List<String> = emptyList(), // empty = all factories
+    val maxUses: Int = 1,
+    val usedCount: Int = 0,
+    val active: Boolean = true,
+    val revoked: Boolean = false,
+    val expiresAtMillis: Long = 0L,
+    val note: String = "",
     @ServerTimestamp val createdAt: Date? = null
 )

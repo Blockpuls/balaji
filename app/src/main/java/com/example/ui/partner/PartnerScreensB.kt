@@ -167,19 +167,38 @@ fun PartnerFactoryRequestsScreen(
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
     onSubmit: (requestType: String, qty: Int, description: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSubmitAddFactory: (String, String, String, String, String, Double, Double) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
     val types = listOf("Tiffin Quantity", "Insufficient Meal", "Delivery Issue", "Operational Issue")
     var selectedType by remember { mutableStateOf(types.first()) }
     var qtyText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    var showAddFactoryDialog by remember { mutableStateOf(false) }
+
+    if (showAddFactoryDialog) {
+        PartnerFactoryAddRequestDialog(
+            isBusy = isBusy,
+            onDismiss = { showAddFactoryDialog = false },
+            onSubmit = onSubmitAddFactory
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "Factory Requests", showBack = true, onBackClick = onBack)
+        RoleTopBar(
+            title = "Factory Requests",
+            showBack = true,
+            onBackClick = onBack,
+            actions = {
+                TextButton(onClick = { showAddFactoryDialog = true }) {
+                    Text("+ Add Factory", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                }
+            }
+        )
         CustomerFeedbackBanner(banner, onDismissBanner)
         Column(
             modifier = Modifier
@@ -487,14 +506,54 @@ fun PartnerNotificationsScreen(
     notifications: List<AppNotification>,
     announcements: List<Announcement>,
     onMarkRead: (AppNotification) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    readReceiptIds: Set<String> = emptySet(),
+    onMarkAllRead: () -> Unit = {}
 ) {
+    var filterMode by remember { mutableStateOf(0) }
+    val locallyRead = remember { mutableStateListOf<String>() }
+    fun isNotifRead(n: AppNotification): Boolean =
+        (n.userId == userId && n.isRead) || readReceiptIds.contains(n.id) || locallyRead.contains(n.id)
+
+    val unreadCount = notifications.count { !isNotifRead(it) }
+    val filtered = remember(notifications, filterMode, readReceiptIds, locallyRead.size) {
+        notifications.sortedByDescending { it.createdAt }.filter { n ->
+            when (filterMode) {
+                1 -> !isNotifRead(n)
+                2 -> isNotifRead(n)
+                else -> true
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "Notifications", showBack = true, onBackClick = onBack)
+        RoleTopBar(
+            title = if (unreadCount > 0) "Notifications ($unreadCount)" else "Notifications",
+            showBack = true,
+            onBackClick = onBack,
+            actions = {
+                if (unreadCount > 0) {
+                    TextButton(onClick = {
+                        notifications.forEach { if (!locallyRead.contains(it.id)) locallyRead.add(it.id) }
+                        onMarkAllRead()
+                    }) {
+                        Text("Mark All Read", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                    }
+                }
+            }
+        )
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Unread ($unreadCount)", "Read").forEachIndexed { idx, label ->
+                FilterChip(selected = filterMode == idx, onClick = { filterMode = idx }, label = { Text(label) })
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -502,7 +561,7 @@ fun PartnerNotificationsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (announcements.isNotEmpty()) {
+            if (announcements.isNotEmpty() && filterMode == 0) {
                 Text("Announcements", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 announcements.sortedByDescending { it.createdAt }.forEach { ann ->
                     HairlineCard(modifier = Modifier.fillMaxWidth(), containerColor = EmeraldSoft) {
@@ -515,24 +574,31 @@ fun PartnerNotificationsScreen(
                 }
             }
             Text("Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            if (notifications.isEmpty()) {
+            if (filtered.isEmpty()) {
                 CustomerEmptyState(
                     icon = Icons.Outlined.NotificationsNone,
-                    title = "No notifications yet",
+                    title = if (filterMode == 1) "All caught up!" else "No notifications yet",
                     subtitle = "Dispatch alerts and Admin notices will appear here."
                 )
             } else {
-                notifications.sortedByDescending { it.createdAt }.forEach { n ->
-                    val canMarkRead = n.userId == userId && !n.isRead
+                filtered.forEach { n ->
+                    val read = isNotifRead(n)
                     HairlineCard(
                         modifier = Modifier.fillMaxWidth(),
-                        borderColor = if (canMarkRead) EmeraldPrimary else MaterialTheme.colorScheme.outline,
-                        onClick = if (canMarkRead) ({ onMarkRead(n) }) else null
+                        borderColor = if (!read) EmeraldPrimary else MaterialTheme.colorScheme.outline,
+                        onClick = if (!read) ({
+                            if (!locallyRead.contains(n.id)) locallyRead.add(n.id)
+                            onMarkRead(n)
+                        }) else null
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(n.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                if (canMarkRead) SoftTag("New", TagMintBg, TagMintFg)
+                                SoftTag(
+                                    text = if (read) "Read" else "Unread",
+                                    backgroundColor = if (read) MaterialTheme.colorScheme.surfaceVariant else TagMintBg,
+                                    contentColor = if (read) InkTertiary else TagMintFg
+                                )
                             }
                             Text(n.body, style = MaterialTheme.typography.bodySmall)
                             Text(CustomerRepository.formatShortDate(n.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)

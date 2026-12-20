@@ -62,6 +62,26 @@ class PartnerViewModel(
     val notifications: StateFlow<List<AppNotification>> = repository.observeNotifications(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val notificationReads: StateFlow<List<NotificationReadReceipt>> = repository.observeNotificationReads(userId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val factories: StateFlow<List<com.example.data.Factory>> = repository.observeFactories()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _selectedFactoryId = MutableStateFlow("")
+    val selectedFactoryId: StateFlow<String> = _selectedFactoryId.asStateFlow()
+
+    private val _rapidResult = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val rapidResult: StateFlow<Pair<Boolean, String>?> = _rapidResult.asStateFlow()
+
+    fun selectFactory(factoryId: String) {
+        _selectedFactoryId.value = factoryId
+    }
+
+    fun clearRapidResult() {
+        _rapidResult.value = null
+    }
+
     private val _selectedOrderId = MutableStateFlow<String?>(null)
     val selectedOrderId: StateFlow<String?> = _selectedOrderId.asStateFlow()
 
@@ -179,9 +199,93 @@ class PartnerViewModel(
         }
     }
 
+    fun verifyRapidCode(factoryId: String, shift: String, code: String, onCompleted: (Boolean) -> Unit = {}) {
+        if (!isActivePartner.value) {
+            val msg = "Account active nahi hai. Verification blocked."
+            _rapidResult.value = false to msg
+            _banner.value = ActionBanner(msg, isError = true)
+            onCompleted(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val partnerName = partnerProfile.value?.name?.ifBlank { userProfile.value?.displayName.orEmpty() }
+                ?: userProfile.value?.displayName.orEmpty()
+            val res = repository.verifyRapidCodeOrBatch(userId, partnerName, factoryId, shift, code)
+            res.fold(
+                onSuccess = { outcome ->
+                    _rapidResult.value = true to outcome.message
+                    _banner.value = ActionBanner(outcome.message)
+                    onCompleted(true)
+                },
+                onFailure = { e ->
+                    val err = e.message ?: "Verification failed."
+                    _rapidResult.value = false to err
+                    _banner.value = ActionBanner(err, isError = true)
+                    onCompleted(false)
+                }
+            )
+            _isBusy.value = false
+        }
+    }
+
+    fun submitFactoryAddRequest(
+        factoryName: String,
+        address: String,
+        city: String,
+        pinCode: String,
+        contactPhone: String,
+        latitude: Double,
+        longitude: Double,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (!isActivePartner.value) {
+            _banner.value = ActionBanner("Account active nahi hai. Request blocked.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.submitFactoryAddRequest(
+                partnerId = userId,
+                partnerName = partnerProfile.value?.name?.ifBlank { userProfile.value?.displayName.orEmpty() }
+                    ?: userProfile.value?.displayName.orEmpty(),
+                factoryName = factoryName,
+                address = address,
+                city = city,
+                pinCode = pinCode,
+                contactPhone = contactPhone,
+                latitude = latitude,
+                longitude = longitude,
+                existingFactories = factories.value
+            )
+            _banner.value = res.fold(
+                onSuccess = {
+                    onSuccess()
+                    ActionBanner("Factory add request Admin ko bhej di gayi hai (Pending).")
+                },
+                onFailure = { ActionBanner(it.message ?: "Factory request failed.", isError = true) }
+            )
+            _isBusy.value = false
+        }
+    }
+
     fun markNotificationRead(notification: AppNotification) {
         viewModelScope.launch {
             repository.markNotificationRead(userId, notification)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            val readIds = notificationReads.value.map { it.notificationId }.toSet()
+            val res = repository.markAllNotificationsRead(userId, notifications.value, readIds)
+            _banner.value = res.fold(
+                onSuccess = { count ->
+                    if (count > 0) ActionBanner("$count notification(s) marked as read.")
+                    else ActionBanner("All notifications are already read.")
+                },
+                onFailure = { ActionBanner(it.message ?: "Could not mark all read.", isError = true) }
+            )
         }
     }
 

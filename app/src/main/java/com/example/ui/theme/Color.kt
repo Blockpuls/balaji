@@ -54,3 +54,9 @@ val SaffronAccent = UrgentOrange
 val DarkCharcoal = InkPrimary
 val LightSurface = PureWhite
 val DarkSurface = DarkBg
+
+// Semantic status aliases reusing palette tokens
+val StatusErrorBg = ErrorRedSoft
+val StatusErrorFg = ErrorRed
+val StatusWarnBg = UrgentOrangeSoft
+val StatusWarnFg = UrgentOrange

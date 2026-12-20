@@ -8,13 +8,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SupportAgent
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,74 +30,264 @@ import com.example.ui.components.RoleTopBar
 import com.example.ui.components.SoftTag
 import com.example.ui.theme.*
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
-data class ChatMessage(val sender: String, val text: String)
+private const val TAG = "AiAssistant"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+data class ChatMessage(
+    val sender: String,
+    val text: String,
+    val isError: Boolean = false,
+    val retryQuery: String? = null
+)
+
+private class RoleAiRunner(private val role: String) {
+    private val systemText: String = when (role.lowercase()) {
+        "admin", "super_admin" -> """
+            You are Balaji Tiffin Super Admin ERP Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
+            Help the Super Admin concisely in simple Hindi or English with ERP operations: factory management,
+            delivery partner assignment, subscription plans, UPI rotation, payment/UTR verification, referrals,
+            reviews moderation, holidays, and beneficiary/universal codes. Never invent financial figures,
+            and never reveal customer passwords or secrets.
+        """.trimIndent()
+        "partner", "delivery_partner" -> """
+            You are Balaji Tiffin Delivery Partner Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
+            Help delivery partners concisely in simple Hindi or English with Morning/Evening deliveries,
+            factory assignment, rapid QR/code verification, IST shift windows (Morning 4 AM+, Evening 1 PM+),
+            and reporting factory/delivery issues. Do not discuss Admin-only settings or other partners' earnings.
+        """.trimIndent()
+        else -> """
+            You are Balaji Tiffin Customer Assistant in Bagru Industrial Area, Jaipur, Rajasthan.
+            Answer clearly and concisely in simple Hindi or English matching the user's language.
+            Help with daily menu, subscription durations (1, 3, 7, 15, 30 days) and shifts (Morning, Evening, Both),
+            manual UPI/QR payment and UTR submission, booking meals for others, leave requests, Today's Tiffin QR/OTP
+            availability (Morning after 4:00 AM IST, Evening after 1:00 PM IST), and purchase-based referral earnings.
+            Do not disclose Admin ERP controls, internal UPI names, or other customers' data.
+        """.trimIndent()
+    }
+
+    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = content { text(systemText) }
+        )
+
+    private val primaryModel by lazy {
+        createModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+
+    private val fallbackModel by lazy {
+        createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    suspend fun streamReply(prompt: String, onChunk: (String) -> Unit): String {
+        suspend fun execute(model: GenerativeModel): String {
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            return buffer.toString()
+        }
+
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { execute(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; trying fallback", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFailure(e)) throw e
+            Log.w(TAG, "Primary model transient error; trying fallback", e)
+        }
+
+        return withTimeout(FALLBACK_TIMEOUT_MS) { execute(fallbackModel) }
+    }
+}
+
+private fun formatUserFacingAiError(e: Exception): String {
+    val raw = e.localizedMessage.orEmpty()
+    val lower = raw.lowercase()
+    return when {
+        "app check" in lower || "403" in lower || "attestation" in lower ->
+            "Firebase App Check verification failed ($raw). Debug build me launch token ya Release build me Firebase Console App Check / reCAPTCHA Enterprise configuration check karein, phir Retry karein."
+        e is TimeoutCancellationException || e is RequestTimeoutException ->
+            "AI request timed out. Internet connection check karke Retry karein."
+        "quota" in lower || "429" in lower ->
+            "AI quota abhi busy hai. Thodi der baad Retry karein."
+        else ->
+            "AI Error: ${raw.ifBlank { "Request failed. Please retry." }}"
+    }
+}
 
 @Composable
 fun AiAssistantScreen(
+    role: String = "customer",
     showTopBar: Boolean = true,
     onBackClick: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var inputQuery by remember { mutableStateOf("") }
-    val chatHistory = remember {
-        mutableStateListOf(
-            ChatMessage(
-                "AI",
-                "नमस्ते! मैं Balaji Tiffin Assistant हूँ। आप मुझसे आज का मेनू, प्लान प्राइस, रेफरल कमाई या डिलीवरी टाइमिंग के बारे में पूछ सकते हैं।"
-            )
-        )
-    }
     var isLoading by remember { mutableStateOf(false) }
 
-    val model = remember {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
-                }
-            }
-        )
+    val aiRunner = remember(role) { RoleAiRunner(role) }
+
+    val greeting = remember(role) {
+        when (role.lowercase()) {
+            "admin", "super_admin" ->
+                "नमस्ते Admin! मैं Balaji Tiffin ERP Assistant हूँ। आप मुझसे फैक्ट्री, प्लान, पेमेंट वेरिफिकेशन, UPI रोटेशन, रेफरल या डिलीवरी मैनेजमेंट से जुड़े प्रश्न पूछ सकते हैं।"
+            "partner", "delivery_partner" ->
+                "नमस्ते Partner! मैं Balaji Tiffin Delivery Assistant हूँ। आप Morning/Evening डिलीवरी, QR/Code वेरिफिकेशन, शिफ्ट टाइमिंग या फैक्ट्री रिक्वेस्ट के बारे में पूछ सकते हैं।"
+            else ->
+                "नमस्ते! मैं Balaji Tiffin Assistant हूँ। आप मुझसे आज का मेनू, प्लान प्राइस, UPI पेमेंट, रेफरल कमाई, अन्य लोगों की बुकिंग या डिलीवरी टाइमिंग के बारे में पूछ सकते हैं।"
+        }
     }
 
-    val quickPrompts = listOf(
-        "आज का खाना क्या है?",
-        "मंथली प्लान कितने का है?",
-        "छुट्टी कैसे लगाऊं?",
-        "रेफरल बोनस कैसे मिलेगा?"
-    )
+    val quickPrompts = remember(role) {
+        when (role.lowercase()) {
+            "admin", "super_admin" -> listOf(
+                "UPI 10-min rotation kaise kaam karta hai?",
+                "Referral reward reversal kab karein?",
+                "Universal code kab issue karein?",
+                "Pending factory request check list"
+            )
+            "partner", "delivery_partner" -> listOf(
+                "Morning aur Evening QR timing kya hai?",
+                "Duplicate scan block kaise hota hai?",
+                "Beneficiary batch quantity kaise check karein?",
+                "Factory add request kaise bhejein?"
+            )
+            else -> listOf(
+                "आज का खाना क्या है?",
+                "प्लान और ड्यूरेशन कैसे चुनें?",
+                "छुट्टी कैसे लगाऊं?",
+                "रेफरल बोनस कैसे मिलेगा?"
+            )
+        }
+    }
+
+    val chatHistory = remember(role) {
+        mutableStateListOf(ChatMessage("AI", greeting))
+    }
+
+    LaunchedEffect(chatHistory.size) {
+        if (chatHistory.isNotEmpty()) {
+            listState.animateScrollToItem(chatHistory.lastIndex)
+        }
+    }
 
     fun sendQuery(queryText: String) {
         val trimmed = queryText.trim()
         if (trimmed.isEmpty() || isLoading) return
         inputQuery = ""
         chatHistory.add(ChatMessage("User", trimmed))
+        val streamingIdx = chatHistory.size
+        chatHistory.add(ChatMessage("AI", ""))
         isLoading = true
 
         scope.launch {
             try {
-                val response = withContext(Dispatchers.IO) {
-                    model.generateContent(
-                        "You are Balaji Tiffin assistant in Bagru Industrial Area, Jaipur. Answer clearly and concisely in simple Hindi or English matching the user's query. Query: $trimmed"
+                val reply = withContext(Dispatchers.IO) {
+                    aiRunner.streamReply(trimmed) { partial ->
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (streamingIdx in chatHistory.indices) {
+                                chatHistory[streamingIdx] = ChatMessage("AI", partial)
+                            }
+                        }
+                    }
+                }
+                if (streamingIdx in chatHistory.indices) {
+                    if (reply.isNotBlank()) {
+                        chatHistory[streamingIdx] = ChatMessage("AI", reply)
+                    } else {
+                        chatHistory[streamingIdx] = ChatMessage(
+                            sender = "AI",
+                            text = "क्षमा करें, मॉडल से खाली उत्तर प्राप्त हुआ। कृपया फिर से प्रयास करें।",
+                            isError = true,
+                            retryQuery = trimmed
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (streamingIdx in chatHistory.indices && chatHistory[streamingIdx].text.isBlank()) {
+                    chatHistory.removeAt(streamingIdx)
+                }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI query failed for role=$role", e)
+                val errorText = formatUserFacingAiError(e)
+                if (streamingIdx in chatHistory.indices) {
+                    chatHistory[streamingIdx] = ChatMessage(
+                        sender = "AI",
+                        text = errorText,
+                        isError = true,
+                        retryQuery = trimmed
                     )
                 }
-                val reply = response.text ?: "क्षमा करें, उत्तर प्राप्त नहीं हुआ।"
-                chatHistory.add(ChatMessage("AI", reply))
-            } catch (e: Exception) {
-                Log.e("AiAssistant", "AI query failed", e)
-                chatHistory.add(ChatMessage("AI", "Error: ${e.localizedMessage ?: "AI request failed."}"))
             } finally {
                 isLoading = false
             }
         }
+    }
+
+    val roleLabel = when (role.lowercase()) {
+        "admin", "super_admin" -> "Admin ERP"
+        "partner", "delivery_partner" -> "Partner"
+        else -> "Hindi + EN"
     }
 
     Column(
@@ -109,7 +302,7 @@ fun AiAssistantScreen(
                 onBackClick = { onBackClick?.invoke() },
                 actions = {
                     SoftTag(
-                        text = "Hindi + EN",
+                        text = roleLabel,
                         backgroundColor = TagMintBg,
                         contentColor = TagMintFg,
                         icon = Icons.Outlined.AutoAwesome
@@ -120,7 +313,6 @@ fun AiAssistantScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
 
-        // Quick prompt pills row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -150,6 +342,7 @@ fun AiAssistantScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -159,62 +352,7 @@ fun AiAssistantScreen(
         ) {
             items(chatHistory) { msg ->
                 val isUser = msg.sender == "User"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    if (!isUser) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(DeepForest),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SupportAgent,
-                                contentDescription = null,
-                                tint = EmeraldPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 280.dp)
-                            .clip(
-                                RoundedCornerShape(
-                                    topStart = if (isUser) 16.dp else 4.dp,
-                                    topEnd = if (isUser) 4.dp else 16.dp,
-                                    bottomStart = 16.dp,
-                                    bottomEnd = 16.dp
-                                )
-                            )
-                            .background(if (isUser) DeepForest else MaterialTheme.colorScheme.surface)
-                            .border(
-                                width = if (isUser) 0.dp else 1.dp,
-                                color = MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(
-                                    topStart = if (isUser) 16.dp else 4.dp,
-                                    topEnd = if (isUser) 4.dp else 16.dp,
-                                    bottomStart = 16.dp,
-                                    bottomEnd = 16.dp
-                                )
-                            )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = msg.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isUser) PureWhite else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-            if (isLoading) {
-                item {
+                if (!isUser && msg.text.isEmpty() && isLoading) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -230,6 +368,93 @@ fun AiAssistantScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (!isUser) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(if (msg.isError) StatusErrorBg else DeepForest),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (msg.isError) Icons.Outlined.WarningAmber else Icons.Outlined.SupportAgent,
+                                    contentDescription = null,
+                                    tint = if (msg.isError) StatusErrorFg else EmeraldPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 290.dp)
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = if (isUser) 16.dp else 4.dp,
+                                        topEnd = if (isUser) 4.dp else 16.dp,
+                                        bottomStart = 16.dp,
+                                        bottomEnd = 16.dp
+                                    )
+                                )
+                                .background(
+                                    when {
+                                        isUser -> DeepForest
+                                        msg.isError -> StatusErrorBg
+                                        else -> MaterialTheme.colorScheme.surface
+                                    }
+                                )
+                                .border(
+                                    width = if (isUser) 0.dp else 1.dp,
+                                    color = if (msg.isError) StatusErrorFg.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(
+                                        topStart = if (isUser) 16.dp else 4.dp,
+                                        topEnd = if (isUser) 4.dp else 16.dp,
+                                        bottomStart = 16.dp,
+                                        bottomEnd = 16.dp
+                                    )
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = when {
+                                    isUser -> PureWhite
+                                    msg.isError -> StatusErrorFg
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (msg.isError && !msg.retryQuery.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                TextButton(
+                                    onClick = { sendQuery(msg.retryQuery) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ai_retry_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = "Retry",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = StatusErrorFg
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Retry",
+                                        color = StatusErrorFg,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -272,8 +497,8 @@ fun AiAssistantScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(EmeraldPrimary)
-                    .clickable { sendQuery(inputQuery) }
+                    .background(if (isLoading) EmeraldPrimary.copy(alpha = 0.5f) else EmeraldPrimary)
+                    .clickable(enabled = !isLoading) { sendQuery(inputQuery) }
                     .testTag("ai_send_button"),
                 contentAlignment = Alignment.Center
             ) {

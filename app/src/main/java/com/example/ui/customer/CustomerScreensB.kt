@@ -42,7 +42,11 @@ fun CustomerProfileEditScreen(
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
     onSave: (String, String, String, String, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    factories: List<Factory> = emptyList(),
+    myFactoryRequests: List<FactoryRequest> = emptyList(),
+    onLocationCaptured: (Double, Double) -> Unit = { _, _ -> },
+    onSubmitFactoryRequest: (String, String, String, String, String, Double, Double, () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> }
 ) {
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
     var phone by remember(profile?.phone) { mutableStateOf(profile?.phone.orEmpty()) }
@@ -162,6 +166,19 @@ fun CustomerProfileEditScreen(
                     )
                 }
             }
+
+            CustomerGpsCaptureCard(
+                profile = profile,
+                onLocationCaptured = onLocationCaptured
+            )
+
+            CustomerFactoryRequestCard(
+                factories = factories,
+                myRequests = myFactoryRequests,
+                isBusy = isBusy,
+                onSubmitFactoryRequest = onSubmitFactoryRequest
+            )
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -757,14 +774,58 @@ fun CustomerNotificationsScreen(
     notifications: List<AppNotification>,
     announcements: List<Announcement>,
     onMarkRead: (AppNotification) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    readReceiptIds: Set<String> = emptySet(),
+    onMarkAllRead: () -> Unit = {}
 ) {
+    var filterMode by remember { mutableStateOf(0) } // 0 = All, 1 = Unread, 2 = Read
+    val locallyRead = remember { mutableStateListOf<String>() }
+    fun isNotifRead(n: AppNotification): Boolean =
+        n.isRead || readReceiptIds.contains(n.id) || locallyRead.contains(n.id)
+
+    val unreadCount = notifications.count { !isNotifRead(it) }
+    val filtered = remember(notifications, filterMode, readReceiptIds, locallyRead.size) {
+        notifications.sortedByDescending { it.createdAt }.filter { n ->
+            when (filterMode) {
+                1 -> !isNotifRead(n)
+                2 -> isNotifRead(n)
+                else -> true
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "Notifications", showBack = true, onBackClick = onBack)
+        RoleTopBar(
+            title = if (unreadCount > 0) "Notifications ($unreadCount)" else "Notifications",
+            showBack = true,
+            onBackClick = onBack,
+            actions = {
+                if (unreadCount > 0) {
+                    TextButton(onClick = {
+                        notifications.forEach { if (!locallyRead.contains(it.id)) locallyRead.add(it.id) }
+                        onMarkAllRead()
+                    }) {
+                        Text("Mark All Read", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                    }
+                }
+            }
+        )
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Unread ($unreadCount)", "Read").forEachIndexed { idx, label ->
+                FilterChip(
+                    selected = filterMode == idx,
+                    onClick = { filterMode = idx },
+                    label = { Text(label) }
+                )
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -772,7 +833,7 @@ fun CustomerNotificationsScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (announcements.isNotEmpty()) {
+            if (announcements.isNotEmpty() && filterMode == 0) {
                 Text("ANNOUNCEMENTS", style = MaterialTheme.typography.labelSmall, color = InkTertiary, fontWeight = FontWeight.Bold)
                 announcements.forEach { ann ->
                     ForestPromoBanner(
@@ -785,18 +846,24 @@ fun CustomerNotificationsScreen(
             }
 
             Text("UPDATES & ALERTS", style = MaterialTheme.typography.labelSmall, color = InkTertiary, fontWeight = FontWeight.Bold)
-            if (notifications.isEmpty()) {
+            if (filtered.isEmpty()) {
                 CustomerEmptyState(
                     Icons.Outlined.NotificationsNone,
-                    "No notifications yet",
-                    "Subscription, payment, delivery, holiday, and support alerts will appear here."
+                    if (filterMode == 1) "All caught up!" else "No notifications yet",
+                    "Subscription, payment, delivery, holiday, referral, and support alerts appear here."
                 )
             } else {
-                notifications.forEach { notif ->
+                filtered.forEach { notif ->
+                    val read = isNotifRead(notif)
                     HairlineCard(
                         modifier = Modifier.fillMaxWidth(),
-                        borderColor = if (notif.isRead) MaterialTheme.colorScheme.outline else EmeraldPrimary,
-                        onClick = { onMarkRead(notif) }
+                        borderColor = if (read) MaterialTheme.colorScheme.outline else EmeraldPrimary,
+                        onClick = {
+                            if (!read) {
+                                if (!locallyRead.contains(notif.id)) locallyRead.add(notif.id)
+                                onMarkRead(notif)
+                            }
+                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
@@ -807,11 +874,18 @@ fun CustomerNotificationsScreen(
                                     .padding(top = 5.dp)
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (notif.isRead) InkTertiary.copy(alpha = 0.3f) else EmeraldPrimary)
+                                    .background(if (read) InkTertiary.copy(alpha = 0.3f) else EmeraldPrimary)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(notif.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(notif.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    SoftTag(
+                                        text = if (read) "Read" else "Unread",
+                                        backgroundColor = if (read) MaterialTheme.colorScheme.surfaceVariant else TagMintBg,
+                                        contentColor = if (read) InkTertiary else TagMintFg
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(notif.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(CustomerRepository.formatShortDate(notif.createdAt), style = MaterialTheme.typography.labelSmall, color = InkTertiary)

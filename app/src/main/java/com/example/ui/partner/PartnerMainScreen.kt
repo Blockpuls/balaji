@@ -62,6 +62,10 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val supportTickets by vm.supportTickets.collectAsStateWithLifecycle()
     val announcements by vm.announcements.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
+    val notificationReads by vm.notificationReads.collectAsStateWithLifecycle()
+    val factories by vm.factories.collectAsStateWithLifecycle()
+    val selectedFactoryId by vm.selectedFactoryId.collectAsStateWithLifecycle()
+    val rapidResult by vm.rapidResult.collectAsStateWithLifecycle()
     val selectedOrderId by vm.selectedOrderId.collectAsStateWithLifecycle()
     val selectedShiftFilter by vm.selectedShiftFilter.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
@@ -70,8 +74,9 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     var currentRoute by remember { mutableStateOf(PartnerRoute.DASHBOARD) }
     var showAiScreen by remember { mutableStateOf(false) }
 
-    val unreadNotifications = remember(notifications, userId) {
-        notifications.count { it.userId == userId && !it.isRead }
+    val readReceiptIds = remember(notificationReads) { notificationReads.map { it.notificationId }.toSet() }
+    val unreadNotifications = remember(notifications, userId, readReceiptIds) {
+        notifications.count { !(it.userId == userId && it.isRead) && !readReceiptIds.contains(it.id) }
     }
     val partnerReferralCode = remember(userProfile?.referralCode, userId) {
         userProfile?.referralCode?.takeIf { it.isNotBlank() } ?: "BALAJI-P-${userId.take(6).uppercase()}"
@@ -79,7 +84,7 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
 
     if (showAiScreen) {
         BackHandler { showAiScreen = false }
-        AiAssistantScreen(onBackClick = { showAiScreen = false })
+        AiAssistantScreen(role = "delivery_partner", onBackClick = { showAiScreen = false })
         return
     }
 
@@ -190,20 +195,35 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     orders = orders,
                     onBack = { currentRoute = PartnerRoute.MORE }
                 )
-                PartnerRoute.VERIFY -> PartnerVerifyScreen(
-                    orders = orders,
-                    selectedOrderId = selectedOrderId,
-                    expectedShift = selectedShiftFilter,
-                    isActivePartner = isActivePartner,
-                    isBusy = isBusy,
-                    banner = banner,
-                    onDismissBanner = vm::clearBanner,
-                    onSelectOrder = { vm.selectOrderForVerification(it, selectedShiftFilter) },
-                    onVerify = { orderId, code, shift ->
-                        vm.verifyDelivery(orderId, code, shift)
-                    },
-                    onBack = { currentRoute = PartnerRoute.DASHBOARD }
-                )
+                PartnerRoute.VERIFY -> if (selectedOrderId == null) {
+                    PartnerRapidScannerScreen(
+                        partnerProfile = partnerProfile,
+                        factories = factories,
+                        selectedFactoryId = selectedFactoryId,
+                        logs = verificationLogs,
+                        rapidResult = rapidResult,
+                        isBusy = isBusy,
+                        onSelectFactory = vm::selectFactory,
+                        onVerifyCode = vm::verifyRapidCode,
+                        onClearResult = vm::clearRapidResult,
+                        onBack = { currentRoute = PartnerRoute.DASHBOARD }
+                    )
+                } else {
+                    PartnerVerifyScreen(
+                        orders = orders,
+                        selectedOrderId = selectedOrderId,
+                        expectedShift = selectedShiftFilter,
+                        isActivePartner = isActivePartner,
+                        isBusy = isBusy,
+                        banner = banner,
+                        onDismissBanner = vm::clearBanner,
+                        onSelectOrder = { vm.selectOrderForVerification(it, selectedShiftFilter) },
+                        onVerify = { orderId, code, shift ->
+                            vm.verifyDelivery(orderId, code, shift)
+                        },
+                        onBack = { vm.selectOrderForVerification(null, null); currentRoute = PartnerRoute.DASHBOARD }
+                    )
+                }
                 PartnerRoute.PENDING -> PartnerFilteredOrdersScreen(
                     title = "Pending Deliveries",
                     orders = orders,
@@ -235,7 +255,10 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onSubmit = { type, qty, desc -> vm.submitFactoryRequest(type, qty, desc) },
-                    onBack = { currentRoute = PartnerRoute.MORE }
+                    onBack = { currentRoute = PartnerRoute.MORE },
+                    onSubmitAddFactory = { name, addr, city, pin, phone, lat, lng ->
+                        vm.submitFactoryAddRequest(name, addr, city, pin, phone, lat, lng)
+                    }
                 )
                 PartnerRoute.EARNINGS -> PartnerEarningsScreen(
                     partnerProfile = partnerProfile,
@@ -259,7 +282,9 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     notifications = notifications,
                     announcements = announcements,
                     onMarkRead = vm::markNotificationRead,
-                    onBack = { currentRoute = PartnerRoute.MORE }
+                    onBack = { currentRoute = PartnerRoute.MORE },
+                    readReceiptIds = readReceiptIds,
+                    onMarkAllRead = vm::markAllNotificationsRead
                 )
                 PartnerRoute.SUPPORT -> PartnerSupportScreen(
                     tickets = supportTickets,

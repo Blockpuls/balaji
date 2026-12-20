@@ -47,8 +47,15 @@ service cloud.firestore {
         );
     }
 
-    // Users: Owner reads/updates ONLY permitted personal fields; NEVER role/walletBalance/accountStatus.
-    // Super Admin can manage accounts, but cannot escalate arbitrary accounts to super_admin.
+    function partnerOwnsFactory(factoryId) {
+      return isActiveDeliveryPartner() &&
+        exists(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)) && (
+          get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('assignedFactoryId', '') == factoryId ||
+          (factoryId != '' && factoryId in get(/databases/$(database)/documents/delivery_partners/$(request.auth.uid)).data.get('assignedFactoryIds', []))
+        );
+    }
+
+    // Users: Owner reads/updates ONLY permitted personal fields; NEVER role/walletBalance/accountStatus/referralEarnings.
     match /users/{userId} {
       allow read: if isOwner(userId) || isSuperAdmin();
       allow create: if (
@@ -58,7 +65,8 @@ service cloud.firestore {
         isOwner(userId) &&
         request.resource.data.role == (isPermanentSuperAdminEmail() ? 'super_admin' : 'customer') &&
         request.resource.data.get('accountStatus', 'Active') == 'Active' &&
-        (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0)
+        (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0) &&
+        (!('referralEarnings' in request.resource.data) || request.resource.data.referralEarnings == 0)
       );
       allow update: if (
         isSuperAdmin() &&
@@ -69,11 +77,13 @@ service cloud.firestore {
       ) || (
         isOwner(userId) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'displayName', 'phone', 'address', 'photoUrl', 'factoryName', 'factoryGate', 'referralCode', 'referredBy'
+          'displayName', 'phone', 'address', 'photoUrl', 'factoryId', 'factoryName', 'factoryGate',
+          'latitude', 'longitude', 'locationCaptured', 'referralCode', 'referredBy', 'registrationCompleted'
         ]) &&
         request.resource.data.role == resource.data.role &&
         request.resource.data.get('accountStatus', 'Active') == resource.data.get('accountStatus', 'Active') &&
         request.resource.data.get('walletBalance', 0) == resource.data.get('walletBalance', 0) &&
+        request.resource.data.get('referralEarnings', 0) == resource.data.get('referralEarnings', 0) &&
         (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['referredBy']) ||
           resource.data.get('referredBy', '') == ''
@@ -97,6 +107,7 @@ service cloud.firestore {
         ]) &&
         request.resource.data.status == resource.data.status &&
         request.resource.data.get('assignedFactoryId', '') == resource.data.get('assignedFactoryId', '') &&
+        request.resource.data.get('assignedFactoryIds', []) == resource.data.get('assignedFactoryIds', []) &&
         request.resource.data.get('perDeliveryRate', 0) == resource.data.get('perDeliveryRate', 0) &&
         (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['shiftPinHash']) ||
@@ -109,6 +120,23 @@ service cloud.firestore {
     // Factories: Authenticated read; Super Admin create/update/delete.
     match /factories/{factoryId} {
       allow read: if isAuthenticated();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Public-safe UPI Accounts (no internalName here!)
+    match /upi_accounts/{upiId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.get('active', true) == true);
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Admin-only UPI metadata (holds internalName & admin notes)
+    match /upi_accounts_admin/{upiId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Universal Codes for cross-factory beneficiary bookings
+    match /universal_codes/{codeId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.ownerUserId == request.auth.uid);
       allow create, update, delete: if isSuperAdmin();
     }
 
@@ -163,29 +191,35 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Deliveries: Customer reads own; ACTIVE assigned Partner reads & completes only eligible orders; Admin manages (no deletes).
+    // Deliveries: Customer/booker reads own; ACTIVE Partner reads/completes only assigned factory & eligible orders; Admin manages.
     match /delivery_orders/{orderId} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           resource.data.customerId == request.auth.uid ||
-          (isActiveDeliveryPartner() && resource.data.assignedPartnerId == request.auth.uid)
+          resource.data.get('bookedByUserId', '') == request.auth.uid ||
+          (isActiveDeliveryPartner() && (
+            resource.data.assignedPartnerId == request.auth.uid ||
+            partnerOwnsFactory(resource.data.get('factoryId', ''))
+          ))
         )
       );
       allow create: if isSuperAdmin();
       allow update: if isSuperAdmin() || (
         isActiveDeliveryPartner() &&
-        resource.data.assignedPartnerId == request.auth.uid &&
+        (
+          resource.data.assignedPartnerId == request.auth.uid ||
+          partnerOwnsFactory(resource.data.get('factoryId', ''))
+        ) &&
         resource.data.status != 'Completed' &&
         resource.data.get('subscriptionActive', true) == true &&
         resource.data.get('holidayApproved', false) == false &&
         resource.data.get('codeExpired', false) == false &&
         request.resource.data.customerId == resource.data.customerId &&
-        request.resource.data.assignedPartnerId == resource.data.assignedPartnerId &&
         request.resource.data.shift == resource.data.shift &&
         request.resource.data.get('factoryId', '') == resource.data.get('factoryId', '') &&
         request.resource.data.dateString == resource.data.dateString &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'completedAt'
+          'status', 'completedAt', 'assignedPartnerId', 'partnerName', 'customerLat', 'customerLng'
         ])
       );
       allow delete: if false;
@@ -209,14 +243,23 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Factory Requests: Active partner submits Pending & reads own; Admin manages.
+    // Factory Requests: Customer OR active Partner submits Pending & reads own; Admin manages.
     match /factory_requests/{reqId} {
-      allow read: if isSuperAdmin() || (isDeliveryPartner() && resource.data.partnerId == request.auth.uid);
-      allow create: if isActiveDeliveryPartner() &&
-        request.resource.data.partnerId == request.auth.uid &&
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() && (
+          resource.data.partnerId == request.auth.uid ||
+          resource.data.get('requesterId', '') == request.auth.uid
+        )
+      );
+      allow create: if isAuthenticated() &&
+        isAccountActive() &&
+        (
+          (isActiveDeliveryPartner() && request.resource.data.partnerId == request.auth.uid) ||
+          (request.resource.data.get('requesterId', '') == request.auth.uid && request.resource.data.get('requestType', '') == 'Add Factory')
+        ) &&
         request.resource.data.status == 'Pending' &&
         request.resource.data.description is string &&
-        request.resource.data.description.size() >= 4;
+        request.resource.data.description.size() >= 3;
       allow update: if isSuperAdmin();
       allow delete: if false;
     }
@@ -273,25 +316,35 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Reviews: Preserve original records (no deletes); Admin replies/hides/restores.
+    // Reviews: Preserve original records (no deletes); Admin creates official reviews & replies/hides/restores/marks removed.
     match /reviews/{revId} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() && (
           resource.data.userId == request.auth.uid ||
-          (resource.data.status == 'Approved' && resource.data.get('hidden', false) == false)
+          (resource.data.status == 'Approved' && resource.data.get('hidden', false) == false && resource.data.get('removed', false) == false)
         )
       );
-      allow create: if isAuthenticated() &&
+      allow create: if (
+        isSuperAdmin() &&
+        request.resource.data.get('isOfficialAdminReview', false) == true &&
+        request.resource.data.rating is number &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5
+      ) || (
+        isAuthenticated() &&
         isAccountActive() &&
         request.resource.data.userId == request.auth.uid &&
+        request.resource.data.get('isOfficialAdminReview', false) == false &&
         request.resource.data.rating is number &&
         request.resource.data.rating >= 1 &&
         request.resource.data.rating <= 5 &&
-        request.resource.data.status == 'Pending';
+        request.resource.data.status == 'Pending'
+      );
       allow update: if isSuperAdmin() || (
         isAuthenticated() &&
         resource.data.userId == request.auth.uid &&
         request.resource.data.userId == resource.data.userId &&
+        request.resource.data.get('isOfficialAdminReview', false) == false &&
         request.resource.data.rating >= 1 &&
         request.resource.data.rating <= 5 &&
         request.resource.data.status == 'Pending'
@@ -314,6 +367,15 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
       );
       allow create, delete: if isSuperAdmin();
+    }
+
+    // Per-user read receipts for broadcast/ALL/PARTNERS notifications
+    match /notification_reads/{receiptId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create, update: if isAuthenticated() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.notificationId is string;
+      allow delete: if false;
     }
 
     // Admin-only ERP collections

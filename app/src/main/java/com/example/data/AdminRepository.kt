@@ -78,6 +78,12 @@ class AdminRepository(private val db: FirebaseFirestore) {
     fun observeSupportTickets(): Flow<List<SupportTicket>> = observeQuery("support_tickets") { it.collection("support_tickets") }
     fun observeAnnouncements(): Flow<List<Announcement>> = observeQuery("announcements") { it.collection("announcements") }
     fun observeAuditLogs(): Flow<List<AdminAuditLog>> = observeQuery("admin_audit_logs") { it.collection("admin_audit_logs") }
+    fun observeNotifications(): Flow<List<AppNotification>> = observeQuery("notifications") { it.collection("notifications") }
+    fun observeNotificationReads(uid: String): Flow<List<NotificationReadReceipt>> =
+        observeQuery("notification_reads") { it.collection("notification_reads").whereEqualTo("userId", uid) }
+    fun observeUpiAccounts(): Flow<List<UpiAccount>> = observeQuery("upi_accounts") { it.collection("upi_accounts") }
+    fun observeUpiAdminMeta(): Flow<List<UpiAccountAdminMeta>> = observeQuery("upi_accounts_admin") { it.collection("upi_accounts_admin") }
+    fun observeUniversalCodes(): Flow<List<UniversalCode>> = observeQuery("universal_codes") { it.collection("universal_codes") }
 
     fun observeFeatureConfig(): Flow<CustomerFeatureConfig> = callbackFlow {
         val reg = db.collection("business_settings").document("app_config")
@@ -239,15 +245,18 @@ class AdminRepository(private val db: FirebaseFirestore) {
         perDeliveryRate: Double,
         shiftPinEnabled: Boolean,
         previousSummary: String,
-        reason: String = ""
+        reason: String = "",
+        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() })
     ): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
         val ref = db.collection("delivery_partners").document(partnerUid)
+        val cleanIds = assignedFactoryIds.filter { it.isNotBlank() }.distinct()
         val data = hashMapOf<String, Any>(
             "status" to status,
-            "assignedFactoryId" to (factory?.id ?: ""),
+            "assignedFactoryId" to (factory?.id ?: cleanIds.firstOrNull().orEmpty()),
             "assignedFactoryName" to (factory?.name ?: ""),
             "assignedFactoryLocation" to (factory?.location?.ifBlank { factory.address } ?: ""),
+            "assignedFactoryIds" to cleanIds,
             "assignedRoutes" to routes.trim(),
             "perDeliveryRate" to perDeliveryRate.coerceAtLeast(0.0),
             "earningsConfigured" to (perDeliveryRate > 0.0),
@@ -268,9 +277,9 @@ class AdminRepository(private val db: FirebaseFirestore) {
         }
         writeAudit(
             admin, "PARTNER_UPDATE", "delivery_partners", partnerUid,
-            previousSummary, "status=$status, factory=${factory?.name.orEmpty()}, rate=$perDeliveryRate", reason
+            previousSummary, "status=$status, factories=${cleanIds.joinToString(",")}, rate=$perDeliveryRate", reason
         )
-        sendNotification(partnerUid, "Partner Status / Assignment Updated", "Status: $status · Factory: ${factory?.name.orEmpty().ifBlank { "Unassigned" }}", "delivery")
+        sendNotification(partnerUid, "Partner Status / Assignment Updated", "Status: $status · Factories: ${cleanIds.size} assigned", "delivery")
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun resetPartnerShiftPin(partnerUid: String): Result<Unit> = runCatching {
@@ -338,6 +347,44 @@ class AdminRepository(private val db: FirebaseFirestore) {
         sendNotification(partnerId, "Factory Request $status", response.ifBlank { "Your factory request was marked $status." }, "delivery")
     }.onFailure { if (it is CancellationException) throw it }
 
+    suspend fun approveFactoryAddRequest(req: FactoryRequest, adminNote: String = ""): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val factoryPayload = hashMapOf<String, Any>(
+            "name" to req.factoryName.trim(),
+            "address" to req.address.trim(),
+            "city" to req.city.trim().ifBlank { "Jaipur" },
+            "pinCode" to req.pinCode.trim().ifBlank { "303007" },
+            "location" to "${req.address.trim()}, ${req.city.trim().ifBlank { "Jaipur" }}",
+            "latitude" to req.latitude,
+            "longitude" to req.longitude,
+            "contactName" to req.partnerName.trim(),
+            "contactPhone" to req.contactPhone.trim(),
+            "assignedPartnerIds" to if (req.requesterRole == "delivery_partner" && req.partnerId.isNotBlank()) listOf(req.partnerId) else emptyList<String>(),
+            "active" to true,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val newFactoryId = db.collection("factories").add(factoryPayload).await().id
+        db.collection("factory_requests").document(req.id).update(
+            mapOf(
+                "status" to "Approved",
+                "adminResponse" to adminNote.trim().ifBlank { "Factory approved and added." },
+                "createdFactoryId" to newFactoryId,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        val targetUid = req.requesterId.ifBlank { req.partnerId }
+        if (targetUid.isNotBlank()) {
+            if (req.requesterRole == "customer") {
+                db.collection("users").document(targetUid).update(
+                    mapOf("factoryId" to newFactoryId, "factoryName" to req.factoryName.trim())
+                ).await()
+            }
+            sendNotification(targetUid, "Factory Request Approved", "${req.factoryName} has been added and linked.", "delivery")
+        }
+        writeAudit(admin, "FACTORY_REQUEST_APPROVED_CREATED", "factories", newFactoryId, "", "fromReq=${req.id}, name=${req.factoryName}")
+    }.onFailure { if (it is CancellationException) throw it }
+
     // --- FACTORY MANAGEMENT ---
     suspend fun saveFactory(factory: Factory): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
@@ -345,9 +392,14 @@ class AdminRepository(private val db: FirebaseFirestore) {
         val payload = hashMapOf<String, Any>(
             "name" to factory.name.trim(),
             "address" to factory.address.trim(),
-            "location" to factory.location.trim(),
+            "city" to factory.city.trim().ifBlank { "Jaipur" },
+            "pinCode" to factory.pinCode.trim().ifBlank { "303007" },
+            "location" to factory.location.trim().ifBlank { "${factory.address.trim()}, ${factory.city.trim()}" },
+            "latitude" to factory.latitude,
+            "longitude" to factory.longitude,
             "contactName" to factory.contactName.trim(),
             "contactPhone" to factory.contactPhone.trim(),
+            "assignedPartnerIds" to factory.assignedPartnerIds.distinct(),
             "active" to factory.active,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -358,7 +410,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
             db.collection("factories").document(factory.id).update(payload).await()
             factory.id
         }
-        writeAudit(admin, if (factory.id.isBlank()) "FACTORY_CREATE" else "FACTORY_UPDATE", "factories", id, "", "name=${factory.name}, active=${factory.active}")
+        writeAudit(admin, if (factory.id.isBlank()) "FACTORY_CREATE" else "FACTORY_UPDATE", "factories", id, "", "name=${factory.name}, lat=${factory.latitude}, lng=${factory.longitude}, active=${factory.active}")
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun deleteFactorySafely(factory: Factory): Result<Unit> = runCatching {
@@ -383,6 +435,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
             "name" to plan.name.trim(),
             "description" to plan.description.trim(),
             "mealDetails" to plan.mealDetails.trim(),
+            "photoUrl" to plan.photoUrl.trim(),
             "durationDays" to plan.durationDays,
             "totalMeals" to if (plan.totalMeals > 0) plan.totalMeals else plan.durationDays * if (plan.shift == "Both") 2 else 1,
             "price" to plan.price,
@@ -391,6 +444,14 @@ class AdminRepository(private val db: FirebaseFirestore) {
             "eveningAvailable" to (plan.shift != "Morning"),
             "morningTiming" to plan.morningTiming.trim(),
             "eveningTiming" to plan.eveningTiming.trim(),
+            "applicableFactoryIds" to plan.applicableFactoryIds.distinct(),
+            "customerReferralReward" to plan.customerReferralReward.coerceAtLeast(0.0),
+            "partnerReferralReward" to plan.partnerReferralReward.coerceAtLeast(0.0),
+            "morningCustomerReward" to plan.morningCustomerReward.coerceAtLeast(0.0),
+            "eveningCustomerReward" to plan.eveningCustomerReward.coerceAtLeast(0.0),
+            "morningPartnerReward" to plan.morningPartnerReward.coerceAtLeast(0.0),
+            "eveningPartnerReward" to plan.eveningPartnerReward.coerceAtLeast(0.0),
+            "displayOrder" to plan.displayOrder,
             "holidayRules" to plan.holidayRules.trim(),
             "badge" to plan.badge.trim(),
             "active" to plan.active
@@ -401,7 +462,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
             db.collection("tiffin_plans").document(plan.id).set(payload).await()
             plan.id
         }
-        writeAudit(admin, if (plan.id.isBlank()) "PLAN_CREATE" else "PLAN_UPDATE", "tiffin_plans", id, "", "${plan.name} ₹${plan.price} active=${plan.active}")
+        writeAudit(admin, if (plan.id.isBlank()) "PLAN_CREATE" else "PLAN_UPDATE", "tiffin_plans", id, "", "${plan.name} ₹${plan.price} refC=${plan.customerReferralReward} refP=${plan.partnerReferralReward}")
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun createManualSubscription(userId: String, plan: SubscriptionPlan): Result<Unit> = runCatching {
@@ -458,23 +519,70 @@ class AdminRepository(private val db: FirebaseFirestore) {
         sendNotification(sub.userId, "Subscription Updated", "${sub.planName} status: $newStatus · Meals left: $newRemaining", "subscription")
     }.onFailure { if (it is CancellationException) throw it }
 
-    // --- PAYMENTS (Atomic Financial Integrity) ---
+    // --- PAYMENTS (Atomic Financial Integrity + Purchase-Based Recurring Referral Reward) ---
     suspend fun approvePaymentAtomically(payment: PaymentRecord, matchingPlan: SubscriptionPlan?): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
         val payRef = db.collection("payments").document(payment.id)
         val subRef = db.collection("subscriptions").document()
         val auditRef = db.collection("admin_audit_logs").document()
         val receipt = "BT-${System.currentTimeMillis().toString().takeLast(8)}"
-        val duration = matchingPlan?.durationDays ?: payment.durationDays.takeIf { it > 0 } ?: 30
-        val shift = matchingPlan?.shift ?: payment.shift.ifBlank { "Both" }
-        val meals = matchingPlan?.totalMeals?.takeIf { it > 0 } ?: duration * if (shift == "Both") 2 else 1
+        val duration = payment.selectedDurationDays.takeIf { it > 0 }
+            ?: matchingPlan?.durationDays
+            ?: payment.durationDays.takeIf { it > 0 } ?: 30
+        val shift = payment.shift.ifBlank { matchingPlan?.shift ?: "Both" }
+        val qty = payment.mealQuantity.coerceAtLeast(1)
+        val meals = duration * (if (shift.equals("Both", true)) 2 else 1) * qty
         val endDate = addDaysToToday(duration)
+        val today = todayDateString()
+
+        // Lookup buyer & referrer BEFORE transaction (Firestore queries cannot run inside transactions)
+        val buyerSnap = db.collection("users").document(payment.userId).get().await()
+        val buyerName = buyerSnap.getString("displayName").orEmpty().ifBlank { "Customer" }
+        val referredByCode = buyerSnap.getString("referredBy").orEmpty().trim().uppercase()
+
+        var referrerUid = ""
+        var referrerRole = "customer"
+        if (referredByCode.isNotBlank()) {
+            val refQuery = db.collection("users")
+                .whereEqualTo("referralCode", referredByCode)
+                .limit(1)
+                .get()
+                .await()
+            val refDoc = refQuery.documents.firstOrNull()
+            if (refDoc != null && refDoc.id != payment.userId) {
+                referrerUid = refDoc.id
+                referrerRole = refDoc.getString("role").orEmpty().ifBlank { "customer" }
+            }
+        }
+
+        val refConfigSnap = db.collection("business_settings").document("referral_config").get().await()
+        val fallbackRate = if (referrerRole == "delivery_partner") {
+            (refConfigSnap.get("partnerCommissionPerRenewal") as? Number)?.toDouble()
+                ?: (refConfigSnap.get("commissionPerRenewal") as? Number)?.toDouble() ?: 10.0
+        } else {
+            (refConfigSnap.get("commissionPerRenewal") as? Number)?.toDouble() ?: 8.0
+        }
+        val referralRewardAmount = if (referrerUid.isNotBlank() && matchingPlan != null) {
+            com.example.util.TimeAndUpiUtils.resolvePlanReferralReward(
+                plan = matchingPlan,
+                referrerRole = referrerRole,
+                shift = shift,
+                fallbackRate = fallbackRate
+            )
+        } else if (referrerUid.isNotBlank()) fallbackRate else 0.0
+
+        val refLedgerDocId = "referral_reward_${payment.id}"
+        val refLedgerRef = db.collection("referrals").document(refLedgerDocId)
 
         db.runTransaction { tx ->
             val snap = tx.get(payRef)
             check(snap.exists()) { "Payment record not found." }
             val currentStatus = snap.getString("status").orEmpty()
             check(currentStatus == "Pending") { "Payment already processed ($currentStatus). Duplicate approval blocked." }
+
+            val existingRefDoc = if (referrerUid.isNotBlank()) tx.get(refLedgerRef) else null
+            val referrerUserRef = if (referrerUid.isNotBlank()) db.collection("users").document(referrerUid) else null
+            val referrerUserSnap = if (referrerUserRef != null) tx.get(referrerUserRef) else null
 
             tx.update(
                 payRef,
@@ -498,9 +606,20 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "balanceAmount" to payment.amount,
                     "renewalCount" to 1,
                     "status" to "Active",
+                    "purchaseDateString" to today,
                     "endDateString" to endDate,
-                    "planPrice" to payment.amount,
+                    "planPrice" to (matchingPlan?.price ?: payment.amount),
                     "durationDays" to duration,
+                    "selectedDurationDays" to duration,
+                    "mealQuantity" to qty,
+                    "totalPayable" to payment.amount,
+                    "referralRewardSnapshot" to referralRewardAmount,
+                    "beneficiaryName" to payment.beneficiaryName,
+                    "beneficiaryPhone" to payment.beneficiaryPhone,
+                    "beneficiaryFactoryId" to payment.beneficiaryFactoryId,
+                    "beneficiaryFactoryName" to payment.beneficiaryFactoryName,
+                    "beneficiaryAddress" to payment.beneficiaryAddress,
+                    "universalCodeId" to payment.universalCodeId,
                     "holidayRules" to (matchingPlan?.holidayRules ?: ""),
                     "morningTiming" to (matchingPlan?.morningTiming ?: "12:30 PM – 2:00 PM"),
                     "eveningTiming" to (matchingPlan?.eveningTiming ?: "7:00 PM – 9:00 PM"),
@@ -508,13 +627,43 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
+
+            // Deduped purchase-based recurring referral reward (separate from walletBalance)
+            if (referrerUid.isNotBlank() && referralRewardAmount > 0.0 && existingRefDoc != null && !existingRefDoc.exists() && referrerUserRef != null && referrerUserSnap != null) {
+                val prevEarnings = (referrerUserSnap.get("referralEarnings") as? Number)?.toDouble() ?: 0.0
+                tx.update(referrerUserRef, "referralEarnings", prevEarnings + referralRewardAmount)
+                tx.set(
+                    refLedgerRef,
+                    hashMapOf(
+                        "referrerId" to referrerUid,
+                        "referrerType" to referrerRole,
+                        "referredUserId" to payment.userId,
+                        "referredUserName" to buyerName,
+                        "paymentId" to payment.id,
+                        "planId" to (matchingPlan?.id ?: payment.planId),
+                        "planName" to (matchingPlan?.name ?: payment.planName),
+                        "shift" to shift,
+                        "durationDays" to duration,
+                        "renewalCount" to 1,
+                        "commissionEarned" to referralRewardAmount,
+                        "entryType" to "CREDIT",
+                        "reason" to "Approved purchase/renewal ($receipt)",
+                        "status" to "Credited",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
             tx.set(
                 auditRef,
-                auditMap(admin, "PAYMENT_APPROVED", "payments", payment.id, "Pending", "Approved (sub=${subRef.id}, receipt=$receipt)", "UTR ${payment.utr}", payment.utr)
+                auditMap(admin, "PAYMENT_APPROVED", "payments", payment.id, "Pending", "Approved (sub=${subRef.id}, receipt=$receipt, refReward=₹$referralRewardAmount)", "UTR ${payment.utr}", payment.utr)
             )
         }.await()
 
-        sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.0f".format(payment.amount)} verified. ${payment.planName} is active till $endDate.", "payment")
+        sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.0f".format(payment.amount)} verified. ${payment.planName} ($duration days, $shift) active till $endDate.", "payment")
+        if (referrerUid.isNotBlank() && referralRewardAmount > 0.0) {
+            sendNotification(referrerUid, "Referral Reward Credited!", "₹${"%.0f".format(referralRewardAmount)} earned from $buyerName's approved ${payment.planName} purchase.", "referral")
+        }
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun rejectPayment(payment: PaymentRecord, reason: String): Result<Unit> = runCatching {
@@ -538,9 +687,24 @@ class AdminRepository(private val db: FirebaseFirestore) {
         val origRef = db.collection("payments").document(payment.id)
         val refundRef = db.collection("payments").document()
         val auditRef = db.collection("admin_audit_logs").document()
+        val rewardRef = db.collection("referrals").document("referral_reward_${payment.id}")
+        val reversalRef = db.collection("referrals").document("referral_reversal_${payment.id}")
+
+        val rewardSnap = rewardRef.get().await()
+        val referrerToReverse = if (rewardSnap.exists() && rewardSnap.getString("status") == "Credited") {
+            rewardSnap.getString("referrerId").orEmpty()
+        } else ""
+        val reverseAmount = if (referrerToReverse.isNotBlank()) {
+            (rewardSnap.get("commissionEarned") as? Number)?.toDouble() ?: 0.0
+        } else 0.0
+
         db.runTransaction { tx ->
             val snap = tx.get(origRef)
             check(snap.getString("status") == "Approved") { "Payment is not in Approved state." }
+
+            val referrerUserRef = if (referrerToReverse.isNotBlank()) db.collection("users").document(referrerToReverse) else null
+            val referrerUserSnap = if (referrerUserRef != null) tx.get(referrerUserRef) else null
+
             tx.update(origRef, mapOf("status" to "Refunded", "refundReason" to reason.trim()))
             tx.set(
                 refundRef,
@@ -559,9 +723,34 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "verifiedAt" to FieldValue.serverTimestamp()
                 )
             )
-            tx.set(auditRef, auditMap(admin, "PAYMENT_REFUNDED", "payments", payment.id, "Approved", "Refunded (${refundRef.id})", reason.trim(), payment.utr))
+            if (referrerToReverse.isNotBlank() && reverseAmount > 0.0 && referrerUserRef != null && referrerUserSnap != null) {
+                val prevEarnings = (referrerUserSnap.get("referralEarnings") as? Number)?.toDouble() ?: 0.0
+                tx.update(referrerUserRef, "referralEarnings", (prevEarnings - reverseAmount).coerceAtLeast(0.0))
+                tx.update(rewardRef, "status", "Reversed")
+                tx.set(
+                    reversalRef,
+                    hashMapOf(
+                        "referrerId" to referrerToReverse,
+                        "referrerType" to (rewardSnap.getString("referrerType") ?: "customer"),
+                        "referredUserId" to payment.userId,
+                        "referredUserName" to (rewardSnap.getString("referredUserName") ?: ""),
+                        "paymentId" to payment.id,
+                        "planId" to payment.planId,
+                        "planName" to payment.planName,
+                        "commissionEarned" to -reverseAmount,
+                        "entryType" to "REVERSAL",
+                        "reason" to "Refund reversal: ${reason.trim()}",
+                        "status" to "Reversed",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            tx.set(auditRef, auditMap(admin, "PAYMENT_REFUNDED", "payments", payment.id, "Approved", "Refunded (${refundRef.id}, refReversed=₹$reverseAmount)", reason.trim(), payment.utr))
         }.await()
         sendNotification(payment.userId, "Payment Refunded", "₹${"%.0f".format(payment.amount)} refunded: ${reason.trim()}", "payment")
+        if (referrerToReverse.isNotBlank() && reverseAmount > 0.0) {
+            sendNotification(referrerToReverse, "Referral Reversal", "₹${"%.0f".format(reverseAmount)} referral reward reversed due to payment refund.", "referral")
+        }
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun addManualPayment(userId: String, amount: Double, reference: String, note: String): Result<Unit> = runCatching {
@@ -732,12 +921,168 @@ class AdminRepository(private val db: FirebaseFirestore) {
     }.onFailure { if (it is CancellationException) throw it }
 
     // --- REVIEWS & SUPPORT ---
+    suspend fun createOfficialAdminReview(
+        category: String,
+        rating: Int,
+        comment: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(rating in 1..5 && comment.trim().length >= 3) { "Valid rating (1-5) and comment required." }
+        val ref = db.collection("reviews").add(
+            hashMapOf(
+                "userId" to admin.uid,
+                "userName" to "Balaji Tiffin (Official)",
+                "authorRole" to "super_admin",
+                "isOfficialAdminReview" to true,
+                "category" to category,
+                "rating" to rating,
+                "comment" to comment.trim(),
+                "status" to "Approved",
+                "adminReply" to "",
+                "hidden" to false,
+                "removed" to false,
+                "removedReason" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "REVIEW_OFFICIAL_CREATE", "reviews", ref.id, "", "$category $rating★")
+    }.onFailure { if (it is CancellationException) throw it }
+
     suspend fun moderateReview(review: FoodReview, status: String, hidden: Boolean, adminReply: String): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
         db.collection("reviews").document(review.id).update(
             mapOf("status" to status, "hidden" to hidden, "adminReply" to adminReply.trim(), "updatedAt" to FieldValue.serverTimestamp())
         ).await()
         writeAudit(admin, "REVIEW_MODERATE", "reviews", review.id, "status=${review.status}, hidden=${review.hidden}", "status=$status, hidden=$hidden")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun removeReviewWithReason(review: FoodReview, reason: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(reason.trim().length >= 3) { "Enter removal reason for audit trail." }
+        db.collection("reviews").document(review.id).update(
+            mapOf(
+                "status" to "Removed",
+                "removed" to true,
+                "hidden" to true,
+                "removedReason" to reason.trim(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "REVIEW_REMOVED", "reviews", review.id, "status=${review.status}", "Removed", reason.trim())
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- MULTIPLE UPI ACCOUNTS (Public + Admin-Only Metadata Split) ---
+    suspend fun saveUpiAccount(
+        id: String,
+        internalName: String,
+        upiId: String,
+        accountName: String,
+        qrImageUrl: String,
+        active: Boolean,
+        sequence: Int
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(upiId.contains("@") && accountName.trim().length >= 2) { "Enter valid UPI ID and account name." }
+        val publicData = hashMapOf<String, Any>(
+            "upiId" to upiId.trim(),
+            "accountName" to accountName.trim(),
+            "qrImageUrl" to qrImageUrl.trim(),
+            "active" to active,
+            "sequence" to sequence.coerceAtLeast(1)
+        )
+        val docId = if (id.isBlank()) {
+            publicData["createdAt"] = FieldValue.serverTimestamp()
+            db.collection("upi_accounts").add(publicData).await().id
+        } else {
+            db.collection("upi_accounts").document(id).set(publicData, com.google.firebase.firestore.SetOptions.merge()).await()
+            id
+        }
+        db.collection("upi_accounts_admin").document(docId).set(
+            hashMapOf(
+                "internalName" to internalName.trim().ifBlank { accountName.trim() },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, if (id.isBlank()) "UPI_CREATE" else "UPI_UPDATE", "upi_accounts", docId, "", "upi=$upiId seq=$sequence active=$active")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- UNIVERSAL CODES (Cross-Factory Beneficiary Bookings) ---
+    suspend fun saveUniversalCode(
+        code: String,
+        ownerUserId: String,
+        ownerName: String,
+        allowedFactoryIds: List<String>,
+        maxUses: Int,
+        expiryDays: Int,
+        note: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val cleanCode = code.trim().uppercase()
+        require(cleanCode.length >= 4) { "Universal code must be at least 4 characters." }
+        val expiresAt = if (expiryDays > 0) System.currentTimeMillis() + expiryDays * 86_400_000L else 0L
+        val ref = db.collection("universal_codes").add(
+            hashMapOf(
+                "code" to cleanCode,
+                "ownerUserId" to ownerUserId.trim(),
+                "ownerName" to ownerName.trim(),
+                "allowedFactoryIds" to allowedFactoryIds.distinct(),
+                "maxUses" to maxUses.coerceAtLeast(1),
+                "usedCount" to 0,
+                "active" to true,
+                "revoked" to false,
+                "expiresAtMillis" to expiresAt,
+                "note" to note.trim(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "UNIVERSAL_CODE_CREATE", "universal_codes", ref.id, "", "code=$cleanCode maxUses=$maxUses")
+        if (ownerUserId.isNotBlank()) {
+            sendNotification(ownerUserId, "Universal Code Approved", "Code $cleanCode is active for cross-factory meal bookings.", "beneficiary")
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun updateUniversalCodeStatus(codeId: String, active: Boolean, revoked: Boolean): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("universal_codes").document(codeId).update(
+            mapOf("active" to active, "revoked" to revoked)
+        ).await()
+        writeAudit(admin, "UNIVERSAL_CODE_STATUS", "universal_codes", codeId, "", "active=$active revoked=$revoked")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- ADMIN NOTIFICATION READ / MARK ALL READ ---
+    suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        if (notification.id.isBlank()) return@runCatching
+        if (notification.userId == admin.uid && !notification.isRead) {
+            db.collection("notifications").document(notification.id).update("isRead", true).await()
+        }
+        db.collection("notification_reads").document("${uid}_${notification.id}").set(
+            hashMapOf("userId" to uid, "notificationId" to notification.id, "readAt" to FieldValue.serverTimestamp())
+        ).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun markAllNotificationsRead(
+        uid: String,
+        notifications: List<AppNotification>,
+        alreadyReadIds: Set<String>
+    ): Result<Int> = runCatching {
+        requireSuperAdmin()
+        val targets = notifications.filter { it.id.isNotBlank() && !alreadyReadIds.contains(it.id) }
+        if (targets.isEmpty()) return@runCatching 0
+        val batch = db.batch()
+        targets.take(450).forEach { n ->
+            if (n.userId == uid && !n.isRead) {
+                batch.update(db.collection("notifications").document(n.id), "isRead", true)
+            }
+            batch.set(
+                db.collection("notification_reads").document("${uid}_${n.id}"),
+                hashMapOf("userId" to uid, "notificationId" to n.id, "readAt" to FieldValue.serverTimestamp())
+            )
+        }
+        batch.commit().await()
+        targets.size
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun resolveSupportTicket(ticket: SupportTicket, status: String, reply: String): Result<Unit> = runCatching {

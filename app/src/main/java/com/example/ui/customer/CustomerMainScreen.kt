@@ -59,13 +59,19 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val announcements by vm.announcements.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
     val menuItems by vm.menuItems.collectAsStateWithLifecycle()
+    val factories by vm.factories.collectAsStateWithLifecycle()
+    val upiAccounts by vm.upiAccounts.collectAsStateWithLifecycle()
+    val notificationReads by vm.notificationReads.collectAsStateWithLifecycle()
+    val myFactoryRequests by vm.myFactoryRequests.collectAsStateWithLifecycle()
+    val myUniversalCodes by vm.myUniversalCodes.collectAsStateWithLifecycle()
     val selectedPlan by vm.selectedPlan.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
 
     var route by remember { mutableStateOf(CustomerRoute.HOME) }
     val activeSub = subscriptions.firstOrNull { it.status.equals("Active", true) }
-    val unreadCount = notifications.count { !it.isRead }
+    val readReceiptIds = remember(notificationReads) { notificationReads.map { it.notificationId }.toSet() }
+    val unreadCount = notifications.count { !it.isRead && !readReceiptIds.contains(it.id) }
 
     if (route != CustomerRoute.HOME) {
         BackHandler {
@@ -168,7 +174,11 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onSave = vm::updateProfile,
-                    onBack = { route = CustomerRoute.MORE }
+                    onBack = { route = CustomerRoute.MORE },
+                    factories = factories,
+                    myFactoryRequests = myFactoryRequests,
+                    onLocationCaptured = vm::saveCustomerLocation,
+                    onSubmitFactoryRequest = vm::submitFactoryRequest
                 )
                 CustomerRoute.HOLIDAY -> CustomerHolidayScreen(
                     config = config,
@@ -179,15 +189,20 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onSubmit = vm::submitLeave,
                     onBack = { route = CustomerRoute.MORE }
                 )
-                CustomerRoute.PAYMENTS -> CustomerPaymentsScreen(
+                CustomerRoute.PAYMENTS -> CustomerExtendedCheckoutScreen(
                     config = config,
                     selectedPlan = selectedPlan,
+                    activePlans = activePlans,
+                    factories = factories,
+                    upiAccounts = upiAccounts,
+                    universalCodes = myUniversalCodes,
                     payments = payments,
+                    profile = profile,
                     isBusy = isBusy,
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
-                    onClearSelectedPlan = { vm.selectPlan(null); route = CustomerRoute.SUBSCRIPTIONS },
-                    onSubmitPayment = vm::submitPayment,
+                    onSelectPlan = vm::selectPlan,
+                    onSubmitExtendedPayment = vm::submitExtendedPayment,
                     onBack = { route = CustomerRoute.HOME }
                 )
                 CustomerRoute.REFERRAL -> CustomerReferralWalletScreen(
@@ -223,7 +238,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     notifications = notifications,
                     announcements = announcements,
                     onMarkRead = vm::markRead,
-                    onBack = { route = CustomerRoute.MORE }
+                    onBack = { route = CustomerRoute.MORE },
+                    readReceiptIds = readReceiptIds,
+                    onMarkAllRead = vm::markAllRead
                 )
                 CustomerRoute.MENU -> CustomerMenuFirestoreScreen(
                     menuItems = menuItems,
@@ -238,6 +255,7 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onSignOut = onSignOut
                 )
                 CustomerRoute.AI_ASSISTANT -> AiAssistantScreen(
+                    role = "customer",
                     onBackClick = { route = CustomerRoute.MORE }
                 )
             }

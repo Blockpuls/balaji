@@ -394,27 +394,52 @@ fun CustomerTodayTiffinScreen(
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                             if (order.verificationCode.isNotBlank() && !order.status.equals("Completed", true)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Delivery Verification Code", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
-                                        Text(
-                                            text = order.verificationCode,
-                                            style = MaterialTheme.typography.displaySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = DeepForest
-                                        )
-                                        Text(
-                                            "Show code or QR only to your assigned delivery partner.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                val shiftOpen = com.example.util.TimeAndUpiUtils.isShiftQrOpen(order.shift)
+                                val shiftEligible = order.subscriptionActive && !order.holidayApproved && !order.codeExpired
+                                SoftTag(
+                                    text = when {
+                                        order.holidayApproved -> "Holiday Approved — QR Disabled"
+                                        !order.subscriptionActive -> "Subscription Inactive"
+                                        order.codeExpired -> "Code Expired"
+                                        else -> com.example.util.TimeAndUpiUtils.shiftAvailabilityLabel(order.shift)
+                                    },
+                                    backgroundColor = if (shiftOpen && shiftEligible) TagMintBg else StatusWarnBg,
+                                    contentColor = if (shiftOpen && shiftEligible) TagMintFg else StatusWarnFg
+                                )
+                                if (shiftOpen && shiftEligible) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                if (order.groupCode.isNotBlank()) "Shared Group Code (Qty ${order.quantity})" else "Delivery Verification Code",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = InkTertiary
+                                            )
+                                            Text(
+                                                text = order.groupCode.ifBlank { order.verificationCode },
+                                                style = MaterialTheme.typography.displaySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = DeepForest
+                                            )
+                                            Text(
+                                                "Show code or QR only to your assigned delivery partner.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        DeliveryQrCodeView(code = order.groupCode.ifBlank { order.verificationCode })
                                     }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    DeliveryQrCodeView(code = order.verificationCode)
+                                } else {
+                                    Text(
+                                        text = if (!shiftEligible) "This delivery code is blocked due to subscription/holiday status."
+                                        else "Security rule: Morning QR/OTP opens after 4:00 AM IST, Evening after 1:00 PM IST.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             } else if (order.status.equals("Completed", true)) {
                                 Text(

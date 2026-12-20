@@ -1,6 +1,7 @@
 package com.example.ui.admin
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -361,12 +362,13 @@ fun AdminPartnersScreen(
     isBusy: Boolean,
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
-    onUpdatePartner: (String, String, Factory?, String, Double, Boolean, String) -> Unit,
+    onUpdatePartner: (String, String, Factory?, String, Double, Boolean, String, List<String>) -> Unit,
     onResetPin: (String) -> Unit,
     onAddEarning: (String, String, Int, Double, Double, String) -> Unit,
     onAddPayout: (String, Double, String, String, String) -> Unit,
     onResolveRequest: (String, String, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onApproveAddFactory: (FactoryRequest) -> Unit = {}
 ) {
     var tab by remember { mutableStateOf(0) }
     var editingPartner by remember { mutableStateOf<DeliveryPartnerProfile?>(null) }
@@ -375,7 +377,14 @@ fun AdminPartnersScreen(
 
     editingPartner?.let { p ->
         var status by remember { mutableStateOf(p.status) }
-        var selectedFactoryId by remember { mutableStateOf(p.assignedFactoryId) }
+        var selectedFactoryIds by remember {
+            mutableStateOf(
+                buildSet {
+                    addAll(p.assignedFactoryIds.filter { it.isNotBlank() })
+                    if (p.assignedFactoryId.isNotBlank()) add(p.assignedFactoryId)
+                }
+            )
+        }
         var routes by remember { mutableStateOf(p.assignedRoutes) }
         var rate by remember { mutableStateOf(if (p.perDeliveryRate > 0) p.perDeliveryRate.toString() else "0") }
         var pinEnabled by remember { mutableStateOf(p.shiftPinEnabled) }
@@ -389,10 +398,23 @@ fun AdminPartnersScreen(
                             FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s) })
                         }
                     }
-                    Text("Assigned Factory", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text("Assigned Factories (${selectedFactoryIds.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     factories.forEach { f ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = selectedFactoryId == f.id, onClick = { selectedFactoryId = f.id })
+                        val checked = selectedFactoryIds.contains(f.id)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedFactoryIds = if (checked) selectedFactoryIds - f.id else selectedFactoryIds + f.id
+                                }
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedFactoryIds = if (isChecked) selectedFactoryIds + f.id else selectedFactoryIds - f.id
+                                }
+                            )
                             Text(f.name, style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -409,8 +431,18 @@ fun AdminPartnersScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val fac = factories.firstOrNull { it.id == selectedFactoryId }
-                    onUpdatePartner(p.uid, status, fac, routes, rate.toDoubleOrNull() ?: 0.0, pinEnabled, "status=${p.status}, fac=${p.assignedFactoryName}")
+                    val facList = selectedFactoryIds.toList()
+                    val primaryFac = factories.firstOrNull { it.id in selectedFactoryIds }
+                    onUpdatePartner(
+                        p.uid,
+                        status,
+                        primaryFac,
+                        routes,
+                        rate.toDoubleOrNull() ?: 0.0,
+                        pinEnabled,
+                        "status=${p.status}, facs=${p.assignedFactoryIds.size.coerceAtLeast(if (p.assignedFactoryId.isNotBlank()) 1 else 0)}",
+                        facList
+                    )
                     editingPartner = null
                 }) { Text("Save", fontWeight = FontWeight.Bold) }
             },
@@ -511,15 +543,27 @@ fun AdminPartnersScreen(
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${req.requestType} · ${req.partnerName.ifBlank { "Partner" }}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("${req.requestType} · ${req.partnerName.ifBlank { if (req.requesterRole == "customer") "Customer" else "Partner" }}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                     StatusChip(req.status)
                                 }
-                                Text("${req.factoryName} · Qty: ${req.requestedQty}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (req.requestType == "Add Factory") "${req.factoryName} · ${req.address}, ${req.city} ${req.pinCode}"
+                                    else "${req.factoryName} · Qty: ${req.requestedQty}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 Text(req.description, style = MaterialTheme.typography.bodySmall)
                                 if (req.status == "Pending" && !isBusy) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedEmeraldPill("Reject", accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { onResolveRequest(req.id, req.partnerId, "Rejected", "Request declined by Admin.") })
-                                        SolidEmeraldButton("Approve", height = 40.dp, onClick = { onResolveRequest(req.id, req.partnerId, "Approved", "Approved by Admin.") })
+                                        OutlinedEmeraldPill("Reject", accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { onResolveRequest(req.id, req.requesterId.ifBlank { req.partnerId }, "Rejected", "Request declined by Admin.") })
+                                        SolidEmeraldButton(
+                                            text = if (req.requestType == "Add Factory") "Approve & Add" else "Approve",
+                                            height = 40.dp,
+                                            onClick = {
+                                                if (req.requestType == "Add Factory") onApproveAddFactory(req)
+                                                else onResolveRequest(req.id, req.partnerId, "Approved", "Approved by Admin.")
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -547,9 +591,14 @@ fun AdminFactoriesScreen(
     var deleteTarget by remember { mutableStateOf<Factory?>(null) }
 
     editing?.let { f ->
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         var name by remember { mutableStateOf(f.name) }
         var location by remember { mutableStateOf(f.location) }
         var address by remember { mutableStateOf(f.address) }
+        var city by remember { mutableStateOf(f.city.ifBlank { "Jaipur" }) }
+        var pinCode by remember { mutableStateOf(f.pinCode.ifBlank { "303007" }) }
+        var latText by remember { mutableStateOf(if (f.latitude != 0.0) f.latitude.toString() else "") }
+        var lngText by remember { mutableStateOf(if (f.longitude != 0.0) f.longitude.toString() else "") }
         var contactName by remember { mutableStateOf(f.contactName) }
         var contactPhone by remember { mutableStateOf(f.contactPhone) }
         var active by remember { mutableStateOf(f.active) }
@@ -557,10 +606,30 @@ fun AdminFactoriesScreen(
             onDismissRequest = { editing = null },
             title = { Text(if (f.id.isBlank()) "Add Factory" else "Edit Factory", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Factory Name") }, singleLine = true)
                     OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location / Area") }, singleLine = true)
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = pinCode, onValueChange = { pinCode = it }, label = { Text("PIN") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = latText, onValueChange = { latText = it }, label = { Text("Lat (opt)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = lngText, onValueChange = { lngText = it }, label = { Text("Lng (opt)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedEmeraldPill(
+                        text = "Open Google Maps",
+                        icon = Icons.Outlined.Map,
+                        onClick = {
+                            com.example.util.TimeAndUpiUtils.openInGoogleMaps(
+                                ctx,
+                                latText.toDoubleOrNull() ?: 26.8124,
+                                lngText.toDoubleOrNull() ?: 75.5515,
+                                name.ifBlank { "Bagru Industrial Area" }
+                            )
+                        }
+                    )
                     OutlinedTextField(value = contactName, onValueChange = { contactName = it }, label = { Text("Contact Name") }, singleLine = true)
                     OutlinedTextField(value = contactPhone, onValueChange = { contactPhone = it }, label = { Text("Contact Phone") }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -571,7 +640,15 @@ fun AdminFactoriesScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onSaveFactory(f.copy(name = name, location = location, address = address, contactName = contactName, contactPhone = contactPhone, active = active))
+                    onSaveFactory(
+                        f.copy(
+                            name = name, location = location, address = address,
+                            city = city, pinCode = pinCode,
+                            latitude = latText.toDoubleOrNull() ?: 0.0,
+                            longitude = lngText.toDoubleOrNull() ?: 0.0,
+                            contactName = contactName, contactPhone = contactPhone, active = active
+                        )
+                    )
                     editing = null
                 }) { Text("Save", fontWeight = FontWeight.Bold) }
             },

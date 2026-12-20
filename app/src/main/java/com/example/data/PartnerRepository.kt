@@ -157,6 +157,37 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                 .whereIn("userId", listOf(uid, "ALL", "PARTNERS"))
         }
 
+    fun observeNotificationReads(uid: String): Flow<List<NotificationReadReceipt>> =
+        observeQuery("notification_reads") { firestore ->
+            firestore.collection("notification_reads").whereEqualTo("userId", uid)
+        }
+
+    fun observeFactories(): Flow<List<Factory>> =
+        observeQuery("factories") { firestore ->
+            firestore.collection("factories").whereEqualTo("active", true)
+        }
+
+    fun observeFactoryOrders(factoryIds: List<String>): Flow<List<DeliveryOrder>> {
+        val cleanIds = factoryIds.filter { it.isNotBlank() }.distinct().take(10)
+        if (cleanIds.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return observeQuery("delivery_orders_factory") { firestore ->
+            firestore.collection("delivery_orders").whereIn("factoryId", cleanIds)
+        }
+    }
+
+    data class BeneficiaryLineItem(
+        val label: String,
+        val quantity: Int
+    )
+
+    data class RapidVerifyOutcome(
+        val totalQuantity: Int,
+        val items: List<BeneficiaryLineItem>,
+        val shift: String,
+        val factoryName: String,
+        val message: String
+    )
+
     private class VerificationRejectedException(
         val reason: String,
         val customerId: String = "",
@@ -436,14 +467,274 @@ class PartnerRepository(private val db: FirebaseFirestore) {
         Unit
     }.onFailure { if (it is CancellationException) throw it }
 
+    /**
+     * Rapid QR / Token verification supporting single order OR shared groupCode multi-beneficiary batch.
+     * Atomically verifies every eligible matching order for the selected factory & shift.
+     */
+    suspend fun verifyRapidCodeOrBatch(
+        partnerId: String,
+        partnerName: String,
+        selectedFactoryId: String,
+        selectedShift: String,
+        inputCode: String
+    ): Result<RapidVerifyOutcome> {
+        val cleanInput = inputCode.trim()
+        if (cleanInput.isEmpty()) {
+            return Result.failure(IllegalArgumentException("QR token ya delivery code enter/scan karein."))
+        }
+        if (selectedFactoryId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Pehle assigned factory select karein."))
+        }
+        val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        if (!com.example.util.TimeAndUpiUtils.isShiftQrOpen(selectedShift)) {
+            val openMsg = com.example.util.TimeAndUpiUtils.shiftAvailabilityLabel(selectedShift)
+            return Result.failure(IllegalStateException("Abhi $selectedShift shift verification window open nahi hai ($openMsg)."))
+        }
+
+        return try {
+            val verifiedUid = requireUserId(partnerId)
+            val byGroup = db.collection("delivery_orders")
+                .whereEqualTo("factoryId", selectedFactoryId)
+                .whereEqualTo("groupCode", cleanInput)
+                .get().await().documents
+            val matchedDocs = if (byGroup.isNotEmpty()) {
+                byGroup
+            } else {
+                db.collection("delivery_orders")
+                    .whereEqualTo("factoryId", selectedFactoryId)
+                    .whereEqualTo("verificationCode", cleanInput)
+                    .get().await().documents
+            }
+
+            if (matchedDocs.isEmpty()) {
+                val rej = VerificationRejectedException(
+                    reason = "Code '$cleanInput' is factory me match nahi hua.",
+                    factoryId = selectedFactoryId,
+                    dateString = today,
+                    shift = selectedShift
+                )
+                recordFailedVerificationLog(verifiedUid, "", rej)
+                return Result.failure(IllegalStateException(rej.reason))
+            }
+
+            val partnerRef = db.collection("delivery_partners").document(verifiedUid)
+            val logRef = db.collection("delivery_verification_logs").document()
+
+            val outcome = db.runTransaction { tx ->
+                val partnerSnap = tx.get(partnerRef)
+                if (partnerSnap.exists()) {
+                    val status = partnerSnap.getString("status").orEmpty()
+                    if (!status.equals("Active", ignoreCase = true)) {
+                        throw VerificationRejectedException("Partner account status is $status. Verification blocked.")
+                    }
+                    val primaryFactory = partnerSnap.getString("assignedFactoryId").orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val multiFactories = (partnerSnap.get("assignedFactoryIds") as? List<String>).orEmpty()
+                    val allowed = (primaryFactory == selectedFactoryId) || multiFactories.contains(selectedFactoryId)
+                    if (!allowed) {
+                        throw VerificationRejectedException("Aap is factory ke liye assigned nahi hain.", factoryId = selectedFactoryId, dateString = today, shift = selectedShift)
+                    }
+                }
+
+                val orderSnaps = matchedDocs.map { tx.get(it.reference) }
+                val lineItems = mutableListOf<BeneficiaryLineItem>()
+                var totalQty = 0
+                var factoryName = ""
+                var firstCustomerId = ""
+                var firstOrderId = ""
+
+                orderSnaps.forEach { snap ->
+                    if (!snap.exists()) throw VerificationRejectedException("Order missing during scan.")
+                    val orderShift = snap.getString("shift").orEmpty()
+                    val orderDate = snap.getString("dateString").orEmpty()
+                    val orderStatus = snap.getString("status").orEmpty()
+                    val subActive = snap.getBoolean("subscriptionActive") ?: true
+                    val holiday = snap.getBoolean("holidayApproved") ?: false
+                    val expired = snap.getBoolean("codeExpired") ?: false
+                    val orderFactory = snap.getString("factoryId").orEmpty()
+
+                    if (orderFactory != selectedFactoryId) {
+                        throw VerificationRejectedException("Wrong factory order blocked.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (!orderShift.equals(selectedShift, ignoreCase = true)) {
+                        throw VerificationRejectedException("Shift mismatch: yeh $orderShift order hai, $selectedShift nahi.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (orderDate.isNotBlank() && orderDate != today) {
+                        throw VerificationRejectedException("Expired date code ($orderDate != $today IST).", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (orderStatus.equals("Completed", ignoreCase = true)) {
+                        throw VerificationRejectedException("Duplicate scan blocked: delivery already completed.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (!subActive) {
+                        throw VerificationRejectedException("Subscription inactive. Delivery blocked.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (holiday) {
+                        throw VerificationRejectedException("Approved holiday order blocked.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+                    if (expired) {
+                        throw VerificationRejectedException("Verification code expired.", factoryId = orderFactory, dateString = orderDate, shift = orderShift)
+                    }
+
+                    val qty = ((snap.get("quantity") as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+                    val person = snap.getString("beneficiaryName").orEmpty().ifBlank {
+                        snap.getString("customerName").orEmpty().ifBlank { "Customer" }
+                    }
+                    lineItems.add(BeneficiaryLineItem(label = person, quantity = qty))
+                    totalQty += qty
+                    if (factoryName.isBlank()) factoryName = snap.getString("factory").orEmpty()
+                    if (firstCustomerId.isBlank()) firstCustomerId = snap.getString("customerId").orEmpty()
+                    if (firstOrderId.isBlank()) firstOrderId = snap.id
+
+                    tx.update(
+                        snap.reference,
+                        mapOf(
+                            "status" to "Completed",
+                            "assignedPartnerId" to verifiedUid,
+                            "partnerName" to partnerName.ifBlank { snap.getString("partnerName").orEmpty() },
+                            "completedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                tx.set(
+                    logRef,
+                    hashMapOf(
+                        "partnerId" to verifiedUid,
+                        "customerId" to firstCustomerId,
+                        "factoryId" to selectedFactoryId,
+                        "deliveryOrderId" to firstOrderId,
+                        "groupCode" to cleanInput,
+                        "verifiedQuantity" to totalQty,
+                        "dateString" to today,
+                        "shift" to selectedShift,
+                        "result" to "SUCCESS",
+                        "failureReason" to "",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val summary = lineItems.joinToString(", ") { "${it.label} – ${it.quantity}" }
+                RapidVerifyOutcome(
+                    totalQuantity = totalQty,
+                    items = lineItems,
+                    shift = selectedShift,
+                    factoryName = factoryName,
+                    message = "Verified! $summary (Total – $totalQty)"
+                )
+            }.await()
+
+            Result.success(outcome)
+        } catch (rejected: VerificationRejectedException) {
+            recordFailedVerificationLog(partnerId, "", rejected)
+            Result.failure(IllegalStateException(rejected.reason))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Rapid verify failed: ${e.message}")
+            Result.failure(IllegalStateException(e.message ?: "Verification failed."))
+        }
+    }
+
+    suspend fun submitFactoryAddRequest(
+        partnerId: String,
+        partnerName: String,
+        factoryName: String,
+        address: String,
+        city: String,
+        pinCode: String,
+        contactPhone: String,
+        latitude: Double,
+        longitude: Double,
+        existingFactories: List<Factory>
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(partnerId)
+        val cleanName = factoryName.trim()
+        val cleanAddr = address.trim()
+        require(cleanName.length >= 2) { "Factory name daalein." }
+        require(cleanAddr.length >= 4) { "Factory address daalein." }
+
+        val normNew = com.example.util.TimeAndUpiUtils.normalizeAddressKey(cleanAddr, city, pinCode)
+        val dup = existingFactories.firstOrNull { f ->
+            val normExisting = com.example.util.TimeAndUpiUtils.normalizeAddressKey(f.address, f.city, f.pinCode)
+            f.name.trim().equals(cleanName, ignoreCase = true) ||
+                (normNew.isNotBlank() && normExisting == normNew) ||
+                com.example.util.TimeAndUpiUtils.distanceMeters(latitude, longitude, f.latitude, f.longitude) < 100.0
+        }
+        require(dup == null) { "Yeh factory pehle se maujood hai: ${dup?.name}" }
+
+        db.collection("factory_requests").add(
+            hashMapOf(
+                "requesterId" to verifiedUid,
+                "requesterRole" to "delivery_partner",
+                "partnerId" to verifiedUid,
+                "partnerName" to partnerName.trim(),
+                "factoryId" to "",
+                "factoryName" to cleanName,
+                "address" to cleanAddr,
+                "city" to city.trim().ifBlank { "Jaipur" },
+                "pinCode" to pinCode.trim().ifBlank { "303007" },
+                "contactPhone" to contactPhone.trim(),
+                "latitude" to latitude,
+                "longitude" to longitude,
+                "requestType" to "Add Factory",
+                "requestedQty" to 0,
+                "description" to "Partner factory add request: $cleanName, $cleanAddr",
+                "status" to "Pending",
+                "adminResponse" to "",
+                "rejectionReason" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
     suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
-        if (notification.userId == verifiedUid && !notification.isRead && notification.id.isNotBlank()) {
+        if (notification.id.isBlank()) return@runCatching
+        if (notification.userId == verifiedUid && !notification.isRead) {
             db.collection("notifications").document(notification.id)
                 .update("isRead", true)
                 .await()
         }
+        db.collection("notification_reads").document("${verifiedUid}_${notification.id}")
+            .set(
+                hashMapOf(
+                    "userId" to verifiedUid,
+                    "notificationId" to notification.id,
+                    "readAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun markAllNotificationsRead(
+        uid: String,
+        notifications: List<AppNotification>,
+        alreadyReadIds: Set<String>
+    ): Result<Int> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val targets = notifications.filter { n ->
+            n.id.isNotBlank() && !alreadyReadIds.contains(n.id) &&
+                !(n.userId == verifiedUid && n.isRead)
+        }
+        if (targets.isEmpty()) return@runCatching 0
+        val batch = db.batch()
+        targets.take(450).forEach { n ->
+            if (n.userId == verifiedUid && !n.isRead) {
+                batch.update(db.collection("notifications").document(n.id), "isRead", true)
+            }
+            batch.set(
+                db.collection("notification_reads").document("${verifiedUid}_${n.id}"),
+                hashMapOf(
+                    "userId" to verifiedUid,
+                    "notificationId" to n.id,
+                    "readAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit().await()
+        targets.size
     }.onFailure { if (it is CancellationException) throw it }
 
     companion object {

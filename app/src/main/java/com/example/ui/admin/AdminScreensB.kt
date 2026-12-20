@@ -45,6 +45,12 @@ fun AdminPlansScreen(
         var days by remember { mutableStateOf(p.durationDays.toString()) }
         var meals by remember { mutableStateOf(if (p.totalMeals > 0) p.totalMeals.toString() else "") }
         var shift by remember { mutableStateOf(p.shift) }
+        var custReward by remember { mutableStateOf(if (p.customerReferralReward > 0) p.customerReferralReward.toInt().toString() else "0") }
+        var partnerReward by remember { mutableStateOf(if (p.partnerReferralReward > 0) p.partnerReferralReward.toInt().toString() else "0") }
+        var mCustReward by remember { mutableStateOf(if (p.morningCustomerReward > 0) p.morningCustomerReward.toInt().toString() else "0") }
+        var eCustReward by remember { mutableStateOf(if (p.eveningCustomerReward > 0) p.eveningCustomerReward.toInt().toString() else "0") }
+        var mPartnerReward by remember { mutableStateOf(if (p.morningPartnerReward > 0) p.morningPartnerReward.toInt().toString() else "0") }
+        var ePartnerReward by remember { mutableStateOf(if (p.eveningPartnerReward > 0) p.eveningPartnerReward.toInt().toString() else "0") }
         var holidayRules by remember { mutableStateOf(p.holidayRules) }
         var active by remember { mutableStateOf(p.active) }
         AlertDialog(
@@ -63,6 +69,19 @@ fun AdminPlansScreen(
                             FilterChip(selected = shift == s, onClick = { shift = s }, label = { Text(s) })
                         }
                     }
+                    Text("Referral Rewards (₹ per Approved Purchase/Renewal)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = custReward, onValueChange = { custReward = it }, label = { Text("Cust (Both)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = partnerReward, onValueChange = { partnerReward = it }, label = { Text("Partner (Both)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = mCustReward, onValueChange = { mCustReward = it }, label = { Text("Cust AM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = eCustReward, onValueChange = { eCustReward = it }, label = { Text("Cust PM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = mPartnerReward, onValueChange = { mPartnerReward = it }, label = { Text("Part AM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = ePartnerReward, onValueChange = { ePartnerReward = it }, label = { Text("Part PM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
                     OutlinedTextField(value = holidayRules, onValueChange = { holidayRules = it }, label = { Text("Holiday / Pause Rules") })
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Active in Customer App")
@@ -79,7 +98,14 @@ fun AdminPlansScreen(
                             price = price.toDoubleOrNull() ?: 0.0,
                             durationDays = days.toIntOrNull() ?: 30,
                             totalMeals = meals.toIntOrNull() ?: 0,
-                            shift = shift, holidayRules = holidayRules, active = active
+                            shift = shift,
+                            customerReferralReward = custReward.toDoubleOrNull() ?: 0.0,
+                            partnerReferralReward = partnerReward.toDoubleOrNull() ?: 0.0,
+                            morningCustomerReward = mCustReward.toDoubleOrNull() ?: 0.0,
+                            eveningCustomerReward = eCustReward.toDoubleOrNull() ?: 0.0,
+                            morningPartnerReward = mPartnerReward.toDoubleOrNull() ?: 0.0,
+                            eveningPartnerReward = ePartnerReward.toDoubleOrNull() ?: 0.0,
+                            holidayRules = holidayRules, active = active
                         )
                     )
                     editing = null

@@ -39,6 +39,9 @@ enum class AdminRoute {
     REPORTS,
     SETTINGS,
     AUDIT_LOGS,
+    UPI_ROTATION,
+    UNIVERSAL_CODES,
+    NOTIFICATIONS,
     MORE,
     PREVIEW_CUSTOMER,
     PREVIEW_PARTNER
@@ -90,6 +93,10 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
     val featureConfig by vm.featureConfig.collectAsStateWithLifecycle()
     val referralRate by vm.referralRate.collectAsStateWithLifecycle()
+    val notifications by vm.notifications.collectAsStateWithLifecycle()
+    val upiAccounts by vm.upiAccounts.collectAsStateWithLifecycle()
+    val upiAdminMeta by vm.upiAdminMeta.collectAsStateWithLifecycle()
+    val universalCodes by vm.universalCodes.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
 
@@ -98,7 +105,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
 
     if (showAiScreen) {
         BackHandler { showAiScreen = false }
-        AiAssistantScreen(onBackClick = { showAiScreen = false })
+        AiAssistantScreen(role = "admin", onBackClick = { showAiScreen = false })
         return
     }
 
@@ -184,14 +191,15 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     isBusy = isBusy,
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
-                    onUpdatePartner = { pid, status, fac, routes, rate, pinEn, prev ->
-                        vm.updatePartner(pid, status, fac, routes, rate, pinEn, prev)
+                    onUpdatePartner = { pid, status, fac, routes, rate, pinEn, prev, facIds ->
+                        vm.updatePartner(pid, status, fac, routes, rate, pinEn, prev, assignedFactoryIds = facIds)
                     },
                     onResetPin = vm::resetPartnerPin,
                     onAddEarning = vm::addPartnerEarning,
                     onAddPayout = vm::addPartnerPayout,
                     onResolveRequest = vm::resolveFactoryRequest,
-                    onBack = { currentRoute = AdminRoute.MORE }
+                    onBack = { currentRoute = AdminRoute.MORE },
+                    onApproveAddFactory = vm::approveFactoryAddRequest
                 )
                 AdminRoute.FACTORIES -> AdminFactoriesScreen(
                     factories = factories,
@@ -277,7 +285,9 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onModerate = vm::moderateReview,
-                    onBack = { currentRoute = AdminRoute.MORE }
+                    onBack = { currentRoute = AdminRoute.MORE },
+                    onCreateOfficial = vm::createOfficialReview,
+                    onRemove = vm::removeReview
                 )
                 AdminRoute.SUPPORT -> AdminSupportScreen(
                     tickets = tickets,
@@ -304,6 +314,30 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                 )
                 AdminRoute.AUDIT_LOGS -> AdminAuditLogsScreen(
                     logs = auditLogs,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.UPI_ROTATION -> AdminUpiManagerScreen(
+                    upiAccounts = upiAccounts,
+                    adminMeta = upiAdminMeta,
+                    payments = payments,
+                    isBusy = isBusy,
+                    onSaveUpi = vm::saveUpiAccount,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.UNIVERSAL_CODES -> AdminUniversalCodesScreen(
+                    codes = universalCodes,
+                    users = users,
+                    factories = factories,
+                    isBusy = isBusy,
+                    onCreateCode = vm::saveUniversalCode,
+                    onUpdateStatus = vm::updateUniversalCodeStatus,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.NOTIFICATIONS -> AdminNotificationsScreen(
+                    adminUid = userId,
+                    notifications = notifications,
+                    onMarkRead = { vm.markNotificationRead(userId, it) },
+                    onMarkAllRead = { vm.markAllNotificationsRead(userId, it) },
                     onBack = { currentRoute = AdminRoute.MORE }
                 )
                 AdminRoute.PREVIEW_CUSTOMER -> AdminRolePreviewScreen(
@@ -364,6 +398,9 @@ private fun AdminMoreMenuScreen(
                     DetailNavigationRow(Icons.Outlined.Reviews, "Reviews", "Reply, hide & restore", { onOpenRoute(AdminRoute.REVIEWS) })
                     DetailNavigationRow(Icons.Outlined.SupportAgent, "Support Tickets", if (pendingTickets > 0) "$pendingTickets pending tickets" else "Customer & Partner support", { onOpenRoute(AdminRoute.SUPPORT) })
                     DetailNavigationRow(Icons.Outlined.Assessment, "Reports & Finance", "Daily/Weekly/Monthly CSV", { onOpenRoute(AdminRoute.REPORTS) })
+                    DetailNavigationRow(Icons.Outlined.QrCode2, "UPI Rotation & Stats", "Multiple UPI IDs (10-min rotation)", { onOpenRoute(AdminRoute.UPI_ROTATION) })
+                    DetailNavigationRow(Icons.Outlined.ConfirmationNumber, "Universal Codes", "Cross-factory beneficiary codes", { onOpenRoute(AdminRoute.UNIVERSAL_CODES) })
+                    DetailNavigationRow(Icons.Outlined.Notifications, "Notifications", "Filter Read/Unread & Mark All Read", { onOpenRoute(AdminRoute.NOTIFICATIONS) })
                     DetailNavigationRow(Icons.Outlined.Settings, "App Settings", "UPI, flags & referral rate", { onOpenRoute(AdminRoute.SETTINGS) })
                     DetailNavigationRow(Icons.Outlined.History, "Audit Logs", "Immutable Admin history", { onOpenRoute(AdminRoute.AUDIT_LOGS) })
                     DetailNavigationRow(Icons.Outlined.AutoAwesome, "Admin AI Assistant", "Query business status", onOpenAi, showDivider = false)

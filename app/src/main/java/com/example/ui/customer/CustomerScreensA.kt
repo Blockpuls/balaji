@@ -1,9 +1,5 @@
 package com.example.ui.customer
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,15 +18,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.example.util.PlanPhotoImage
 import kotlin.math.abs
 
 @Composable
@@ -210,19 +205,11 @@ fun CustomerSubscriptionsScreen(
                                         .background(EmeraldSoft),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (plan.photoUrl.startsWith("http://", true) || plan.photoUrl.startsWith("https://", true)) {
-                                        AsyncImage(
-                                            model = plan.photoUrl,
-                                            contentDescription = plan.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(34.dp))
-                                            Text("Fresh Home-Style Tiffin", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
-                                        }
-                                    }
+                                    PlanPhotoImage(
+                                        photoValue = plan.photoUrl,
+                                        contentDescription = plan.name,
+                                        showPlaceholderLabel = true
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
@@ -566,11 +553,6 @@ fun CustomerPaymentsScreen(
         mutableStateOf(selectedPlan?.price?.toInt()?.toString() ?: "")
     }
     var utrInput by remember { mutableStateOf("") }
-    var proofUri by remember { mutableStateOf<Uri?>(null) }
-
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> proofUri = uri }
 
     Column(
         modifier = Modifier
@@ -666,18 +648,8 @@ fun CustomerPaymentsScreen(
                             .testTag("payment_utr_input"),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    OutlinedEmeraldPill(
-                        text = if (proofUri != null) "Screenshot Attached ✓" else "Attach Payment Screenshot",
-                        icon = Icons.Outlined.UploadFile,
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                    )
-
                     SolidEmeraldButton(
-                        text = if (isBusy) "Submitting..." else "Submit Payment Request",
+                        text = if (isBusy) "Submitting..." else "Submit UTR for Verification",
                         enabled = !isBusy,
                         height = 50.dp,
                         onClick = {
@@ -685,10 +657,9 @@ fun CustomerPaymentsScreen(
                                 selectedPlan,
                                 amountInput,
                                 utrInput,
-                                proofUri?.toString().orEmpty()
+                                ""
                             ) {
                                 utrInput = ""
-                                proofUri = null
                             }
                         },
                         modifier = Modifier

@@ -26,11 +26,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.ui.ai.AiAssistantScreen
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.example.util.PlanPhotoImage
 
 private enum class CustomerRoute {
     HOME, SUBSCRIPTIONS, TODAY_TIFFIN, DELIVERY_HISTORY,
@@ -482,16 +482,10 @@ private fun CustomerDashboardHome(
                                     .background(EmeraldSoft),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (plan.photoUrl.startsWith("http://", true) || plan.photoUrl.startsWith("https://", true)) {
-                                    AsyncImage(
-                                        model = plan.photoUrl,
-                                        contentDescription = plan.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Outlined.RestaurantMenu, contentDescription = null, tint = EmeraldDarkText, modifier = Modifier.size(22.dp))
-                                }
+                                PlanPhotoImage(
+                                    photoValue = plan.photoUrl,
+                                    contentDescription = plan.name
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

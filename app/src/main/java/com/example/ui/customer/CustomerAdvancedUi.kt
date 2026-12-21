@@ -135,7 +135,8 @@ fun CustomerFactoryRequestCard(
     isBusy: Boolean,
     onSubmitFactoryRequest: (
         name: String, address: String, city: String, pinCode: String,
-        phone: String, lat: Double, lng: Double, onSuccess: () -> Unit
+        phone: String, lat: Double, lng: Double,
+        contactPerson: String, reason: String, onSuccess: () -> Unit
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -144,7 +145,9 @@ fun CustomerFactoryRequestCard(
     var address by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("Jaipur") }
     var pin by remember { mutableStateOf("303007") }
+    var contactPerson by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var reason by remember { mutableStateOf("") }
     var latText by remember { mutableStateOf("") }
     var lngText by remember { mutableStateOf("") }
 
@@ -178,7 +181,9 @@ fun CustomerFactoryRequestCard(
                     OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, modifier = Modifier.weight(1f), singleLine = true)
                     OutlinedTextField(value = pin, onValueChange = { pin = it }, label = { Text("PIN") }, modifier = Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Contact Phone (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                OutlinedTextField(value = contactPerson, onValueChange = { contactPerson = it }, label = { Text("Contact Person (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Contact Number (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Request Reason (Optional)") }, modifier = Modifier.fillMaxWidth(), maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = latText, onValueChange = { latText = it }, label = { Text("Latitude (opt)") }, modifier = Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     OutlinedTextField(value = lngText, onValueChange = { lngText = it }, label = { Text("Longitude (opt)") }, modifier = Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -203,9 +208,11 @@ fun CustomerFactoryRequestCard(
                             onSubmitFactoryRequest(
                                 name, address, city, pin, phone,
                                 latText.toDoubleOrNull() ?: 0.0,
-                                lngText.toDoubleOrNull() ?: 0.0
+                                lngText.toDoubleOrNull() ?: 0.0,
+                                contactPerson.trim(),
+                                reason.trim()
                             ) {
-                                name = ""; address = ""; phone = ""; latText = ""; lngText = ""
+                                name = ""; address = ""; contactPerson = ""; phone = ""; reason = ""; latText = ""; lngText = ""
                                 showForm = false
                             }
                         },

@@ -6,10 +6,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
 import com.example.ui.customer.ActionBanner
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -67,6 +70,19 @@ class PartnerViewModel(
 
     val factories: StateFlow<List<com.example.data.Factory>> = repository.observeFactories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val dispatchBatches: StateFlow<List<DispatchBatch>> = repository.observePartnerDispatchBatches(userId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val factoryOrders: StateFlow<List<DeliveryOrder>> = partnerProfile
+        .map { p -> com.example.util.DispatchUtils.enabledFactoryIds(p) }
+        .distinctUntilChanged()
+        .flatMapLatest { ids -> repository.observeFactoryOrders(ids) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _unlockedDispatchCode = MutableStateFlow("")
+    val unlockedDispatchCode: StateFlow<String> = _unlockedDispatchCode.asStateFlow()
 
     private val _selectedFactoryId = MutableStateFlow("")
     val selectedFactoryId: StateFlow<String> = _selectedFactoryId.asStateFlow()
@@ -237,7 +253,9 @@ class PartnerViewModel(
         contactPhone: String,
         latitude: Double,
         longitude: Double,
-        onSuccess: () -> Unit = {}
+        onSuccess: () -> Unit = {},
+        contactPerson: String = "",
+        reason: String = ""
     ) {
         if (!isActivePartner.value) {
             _banner.value = ActionBanner("Account active nahi hai. Request blocked.", isError = true)
@@ -256,7 +274,9 @@ class PartnerViewModel(
                 contactPhone = contactPhone,
                 latitude = latitude,
                 longitude = longitude,
-                existingFactories = factories.value
+                existingFactories = factories.value,
+                contactPerson = contactPerson,
+                reason = reason
             )
             _banner.value = res.fold(
                 onSuccess = {
@@ -264,6 +284,99 @@ class PartnerViewModel(
                     ActionBanner("Factory add request Admin ko bhej di gayi hai (Pending).")
                 },
                 onFailure = { ActionBanner(it.message ?: "Factory request failed.", isError = true) }
+            )
+            _isBusy.value = false
+        }
+    }
+
+    fun clearUnlockedDispatchCode() {
+        _unlockedDispatchCode.value = ""
+    }
+
+    fun validateDispatchCode(inputCode: String) {
+        if (!isActivePartner.value) {
+            _banner.value = ActionBanner("Partner account active nahi hai. Dispatch blocked.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.validateDispatchCode(inputCode)
+            _banner.value = res.fold(
+                onSuccess = { validCode ->
+                    _unlockedDispatchCode.value = validCode
+                    ActionBanner("Dispatch Code verified! Ab factories aur quantity bharein.")
+                },
+                onFailure = { ActionBanner(it.message ?: "Invalid Dispatch Code.", isError = true) }
+            )
+            _isBusy.value = false
+        }
+    }
+
+    fun confirmDispatchBatch(
+        session: String,
+        entries: List<DispatchBatchFactoryItem>,
+        allowExtraQty: Boolean = false,
+        onSuccess: (DispatchBatch) -> Unit = {}
+    ) {
+        val code = _unlockedDispatchCode.value
+        if (code.isBlank()) {
+            _banner.value = ActionBanner("Pehle valid Dispatch Code verify karein.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val name = partnerProfile.value?.name?.ifBlank { userProfile.value?.displayName.orEmpty() }
+                ?: userProfile.value?.displayName.orEmpty().ifBlank { "Delivery Partner" }
+            val res = repository.confirmDispatchBatchAtomically(
+                partnerId = userId,
+                partnerName = name,
+                dispatchCode = code,
+                session = session,
+                factoryEntries = entries,
+                allowExtraQty = allowExtraQty
+            )
+            _banner.value = res.fold(
+                onSuccess = { batch ->
+                    _unlockedDispatchCode.value = ""
+                    onSuccess(batch)
+                    ActionBanner("Dispatch Batch ${batch.batchCode} confirmed (${batch.totalReceived} tiffins · OUT_FOR_DELIVERY). Code expired.")
+                },
+                onFailure = { ActionBanner(it.message ?: "Dispatch confirmation failed.", isError = true) }
+            )
+            _isBusy.value = false
+        }
+    }
+
+    fun completeFactoryBulkDelivery(
+        batchId: String,
+        factory: com.example.data.Factory,
+        verificationCode: String,
+        deliveredQty: Int,
+        shortReason: String,
+        method: String = "CODE",
+        onSuccess: () -> Unit = {}
+    ) {
+        if (!isActivePartner.value) {
+            _banner.value = ActionBanner("Account active nahi hai.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.completeFactoryBulkDelivery(
+                partnerId = userId,
+                batchId = batchId,
+                factory = factory,
+                verificationCodeInput = verificationCode,
+                deliveredQty = deliveredQty,
+                shortReason = shortReason,
+                verificationMethod = method
+            )
+            _banner.value = res.fold(
+                onSuccess = { msg ->
+                    onSuccess()
+                    ActionBanner(msg)
+                },
+                onFailure = { ActionBanner(it.message ?: "Delivery completion failed.", isError = true) }
             )
             _isBusy.value = false
         }

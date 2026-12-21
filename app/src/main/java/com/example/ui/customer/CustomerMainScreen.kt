@@ -68,6 +68,7 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val notificationReads by vm.notificationReads.collectAsStateWithLifecycle()
     val myFactoryRequests by vm.myFactoryRequests.collectAsStateWithLifecycle()
     val myUniversalCodes by vm.myUniversalCodes.collectAsStateWithLifecycle()
+    val factoryDispatchBatches by vm.factoryDispatchBatches.collectAsStateWithLifecycle()
     val selectedPlan by vm.selectedPlan.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
@@ -142,6 +143,7 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     activeSub = activeSub,
                     activePlans = activePlans,
                     deliveries = deliveries,
+                    factoryDispatchBatches = factoryDispatchBatches,
                     announcements = announcements,
                     config = config,
                     unreadCount = unreadCount,
@@ -187,7 +189,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     factories = factories,
                     myFactoryRequests = myFactoryRequests,
                     onLocationCaptured = vm::saveCustomerLocation,
-                    onSubmitFactoryRequest = vm::submitFactoryRequest
+                    onSubmitFactoryRequest = { n, a, c, p, ph, lat, lng, cp, rsn, onOk ->
+                        vm.submitFactoryRequest(n, a, c, p, ph, lat, lng, onOk, cp, rsn)
+                    }
                 )
                 CustomerRoute.HOLIDAY -> CustomerHolidayScreen(
                     config = config,
@@ -298,6 +302,7 @@ private fun CustomerDashboardHome(
     activeSub: CustomerSubscription?,
     activePlans: List<SubscriptionPlan>,
     deliveries: List<DeliveryOrder>,
+    factoryDispatchBatches: List<DispatchBatch>,
     announcements: List<Announcement>,
     config: CustomerFeatureConfig,
     unreadCount: Int,
@@ -447,6 +452,84 @@ private fun CustomerDashboardHome(
                     actionText = ann.message,
                     onActionClick = { onOpenRoute(CustomerRoute.NOTIFICATIONS) }
                 )
+            }
+
+            // Live Factory Bulk Dispatch Status for this Customer's factory
+            val todayIst = remember { com.example.util.TimeAndUpiUtils.todayIstDateString() }
+            val myFactoryId = profile?.factoryId.orEmpty()
+            val todayBatchItem = remember(factoryDispatchBatches, myFactoryId, todayIst) {
+                factoryDispatchBatches
+                    .filter { it.dateString == todayIst && (myFactoryId.isBlank() || myFactoryId in it.factoryIds) }
+                    .sortedByDescending { it.dispatchTimeMillis }
+                    .firstNotNullOfOrNull { batch ->
+                        val facItem = batch.items.firstOrNull { myFactoryId.isBlank() || it.factoryId == myFactoryId }
+                        if (facItem != null) batch to facItem else null
+                    }
+            }
+            if (todayBatchItem != null) {
+                val (batch, facItem) = todayBatchItem
+                val deliveredAtFactory = facItem.deliveryStatus.equals("DELIVERED", ignoreCase = true)
+                val stepLabel = if (deliveredAtFactory) "Delivered at Factory" else "Dispatched"
+                HairlineCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = if (deliveredAtFactory) TagMintBg.copy(alpha = 0.6f) else SubtleSurface,
+                    borderColor = if (deliveredAtFactory) EmeraldPrimary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (deliveredAtFactory) Icons.Outlined.CheckCircle else Icons.Outlined.LocalShipping,
+                                    contentDescription = null,
+                                    tint = if (deliveredAtFactory) EmeraldDarkText else UrgentOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "${batch.session} Tiffin · ${facItem.factoryName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            StatusChip(stepLabel)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            SoftTag("1. Meal Prepared ✓", TagMintBg, TagMintFg)
+                            SoftTag("2. Dispatched ✓", TagMintBg, TagMintFg)
+                            SoftTag(
+                                text = if (deliveredAtFactory) "3. At Factory ✓" else "3. En Route",
+                                backgroundColor = if (deliveredAtFactory) TagMintBg else UrgentOrangeSoft,
+                                contentColor = if (deliveredAtFactory) TagMintFg else UrgentOrange
+                            )
+                        }
+                        Text(
+                            text = if (deliveredAtFactory) {
+                                "Batch ${batch.batchCode} · ${facItem.collectionPoint.ifBlank { "Main Gate" }} par pahunch gaya (${com.example.util.DispatchUtils.formatDateTime(facItem.deliveredAtMillis)})."
+                            } else {
+                                "Batch ${batch.batchCode} partner ke saath factory ke liye nikal chuka hai."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Note: Factory Delivered का अर्थ है टिफ़िन फ़ैक्टरी कलेक्शन पॉइंट पर पहुँच गए हैं, व्यक्तिगत कलेक्शन अलग है।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkTertiary
+                        )
+                    }
+                }
             }
 
             Row(

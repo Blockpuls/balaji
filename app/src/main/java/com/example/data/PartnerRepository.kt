@@ -645,7 +645,9 @@ class PartnerRepository(private val db: FirebaseFirestore) {
         contactPhone: String,
         latitude: Double,
         longitude: Double,
-        existingFactories: List<Factory>
+        existingFactories: List<Factory>,
+        contactPerson: String = "",
+        reason: String = ""
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(partnerId)
         val cleanName = factoryName.trim()
@@ -673,12 +675,14 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                 "address" to cleanAddr,
                 "city" to city.trim().ifBlank { "Jaipur" },
                 "pinCode" to pinCode.trim().ifBlank { "303007" },
+                "contactPerson" to contactPerson.trim(),
                 "contactPhone" to contactPhone.trim(),
+                "reason" to reason.trim(),
                 "latitude" to latitude,
                 "longitude" to longitude,
                 "requestType" to "Add Factory",
                 "requestedQty" to 0,
-                "description" to "Partner factory add request: $cleanName, $cleanAddr",
+                "description" to (reason.trim().ifBlank { "Partner factory add request: $cleanName, $cleanAddr" }),
                 "status" to "Pending",
                 "adminResponse" to "",
                 "rejectionReason" to "",
@@ -687,6 +691,274 @@ class PartnerRepository(private val db: FirebaseFirestore) {
             )
         ).await()
         Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- SMART BULK DISPATCH SYSTEM ---
+    fun observePartnerDispatchBatches(uid: String): Flow<List<DispatchBatch>> =
+        observeQuery("dispatch_batches") { firestore ->
+            firestore.collection("dispatch_batches").whereEqualTo("partnerId", uid)
+        }
+
+    /** Checks if an entered random one-time dispatch code is currently valid without consuming it yet. */
+    suspend fun validateDispatchCode(inputCode: String): Result<String> = runCatching {
+        val clean = inputCode.trim().uppercase(Locale.US)
+        require(clean.length >= 6) { "Sahi Dispatch Code enter karein (Admin se prapt)." }
+        val snap = db.collection("dispatch_code_slots").document(clean).get().await()
+        require(snap.exists()) { "Invalid Dispatch Code. Kripya Admin se naya active code lein." }
+        val active = snap.getBoolean("active") ?: false
+        val used = snap.getBoolean("used") ?: true
+        val expires = (snap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
+        require(!used && active) { "Yeh Dispatch Code pehle hi istemal ho chuka hai ya invalid hai." }
+        require(expires == 0L || expires > System.currentTimeMillis()) { "Dispatch Code expire ho gaya hai. Admin se naya code lein." }
+        clean
+    }.onFailure { if (it is CancellationException) throw it }
+
+    /**
+     * Atomically verifies & consumes the random one-time dispatch code AND creates a new Bulk Dispatch Batch.
+     * Uses Firestore Transaction so two partners can NEVER consume the same code simultaneously.
+     */
+    suspend fun confirmDispatchBatchAtomically(
+        partnerId: String,
+        partnerName: String,
+        dispatchCode: String,
+        session: String,
+        factoryEntries: List<DispatchBatchFactoryItem>,
+        allowExtraQty: Boolean = false
+    ): Result<DispatchBatch> = runCatching {
+        val verifiedUid = requireUserId(partnerId)
+        val cleanCode = dispatchCode.trim().uppercase(Locale.US)
+        require(cleanCode.length >= 6) { "Valid one-time Dispatch Code zaroori hai." }
+        val validEntries = factoryEntries.filter { it.receivedQty > 0 }
+        require(validEntries.isNotEmpty()) { "Kam se kam ek factory mein 0 se zyada received quantity bharein." }
+        validEntries.forEach { item ->
+            require(item.receivedQty >= 0) { "Negative quantity allowed nahi hai (${item.factoryName})." }
+            if (!allowExtraQty && item.expectedQty > 0) {
+                require(item.receivedQty <= item.expectedQty) {
+                    "${item.factoryName}: Received (${item.receivedQty}) Expected (${item.expectedQty}) se zyada nahi ho sakti."
+                }
+            }
+        }
+
+        val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        val nowMillis = System.currentTimeMillis()
+        val codeRef = db.collection("dispatch_code_slots").document(cleanCode)
+        val partnerRef = db.collection("delivery_partners").document(verifiedUid)
+        val batchRef = db.collection("dispatch_batches").document()
+        val sessionTag = if (session.equals("Morning", true)) "M" else "E"
+        val shortBatchCode = "BT-${today.replace("-", "")}-$sessionTag-${batchRef.id.take(4).uppercase(Locale.US)}"
+
+        val created = db.runTransaction { tx ->
+            val codeSnap = tx.get(codeRef)
+            val partnerSnap = tx.get(partnerRef)
+            if (!partnerSnap.exists()) throw IllegalStateException("Partner profile Admin dwara initialize nahi hai.")
+            val pStatus = partnerSnap.getString("status").orEmpty()
+            if (!pStatus.equals("Active", ignoreCase = true)) {
+                throw IllegalStateException("Aapka Partner account $pStatus hai. Dispatch blocked.")
+            }
+            @Suppress("UNCHECKED_CAST")
+            val assignedIds = ((partnerSnap.get("assignedFactoryIds") as? List<String>).orEmpty() +
+                listOfNotNull(partnerSnap.getString("assignedFactoryId")?.takeIf { it.isNotBlank() }))
+                .filter { it.isNotBlank() }.toSet()
+            @Suppress("UNCHECKED_CAST")
+            val disabledIds = (partnerSnap.get("disabledFactoryIds") as? List<String>).orEmpty().toSet()
+
+            validEntries.forEach { item ->
+                if (item.factoryId !in assignedIds) {
+                    throw IllegalStateException("Factory '${item.factoryName}' aapko assigned nahi hai.")
+                }
+                if (item.factoryId in disabledIds) {
+                    throw IllegalStateException("Factory '${item.factoryName}' Admin dwara temporarily disabled hai.")
+                }
+            }
+
+            if (!codeSnap.exists()) throw IllegalStateException("Invalid Dispatch Code.")
+            val isActive = codeSnap.getBoolean("active") ?: false
+            val isUsed = codeSnap.getBoolean("used") ?: true
+            val expires = (codeSnap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
+            if (isUsed || !isActive) {
+                throw IllegalStateException("Yeh Dispatch Code pehle hi istemal ho chuka hai. Admin se naya code lein.")
+            }
+            if (expires > 0L && expires <= nowMillis) {
+                throw IllegalStateException("Yeh Dispatch Code expire ho gaya hai.")
+            }
+
+            val normalizedItems = validEntries.map { item ->
+                item.copy(
+                    shortageQty = (item.expectedQty - item.receivedQty).coerceAtLeast(0),
+                    deliveredQty = 0,
+                    missingQty = 0,
+                    shortReason = "",
+                    deliveryStatus = "OUT_FOR_DELIVERY",
+                    verificationMethod = "",
+                    deliveredAtMillis = 0L
+                )
+            }
+            val totalExp = normalizedItems.sumOf { it.expectedQty }
+            val totalRec = normalizedItems.sumOf { it.receivedQty }
+            val totalShort = normalizedItems.sumOf { it.shortageQty }
+            val facIds = normalizedItems.map { it.factoryId }.distinct()
+
+            tx.update(
+                codeRef,
+                mapOf(
+                    "used" to true,
+                    "active" to false,
+                    "usedByPartnerId" to verifiedUid,
+                    "usedByPartnerName" to partnerName.trim(),
+                    "batchId" to batchRef.id,
+                    "usedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val batchPayload = hashMapOf(
+                "batchCode" to shortBatchCode,
+                "partnerId" to verifiedUid,
+                "partnerName" to partnerName.trim(),
+                "dateString" to today,
+                "session" to session,
+                "dispatchTimeMillis" to nowMillis,
+                "status" to "OUT_FOR_DELIVERY",
+                "factoryIds" to facIds,
+                "items" to normalizedItems.map { i ->
+                    hashMapOf(
+                        "factoryId" to i.factoryId,
+                        "factoryName" to i.factoryName,
+                        "collectionPoint" to i.collectionPoint,
+                        "expectedQty" to i.expectedQty,
+                        "receivedQty" to i.receivedQty,
+                        "shortageQty" to i.shortageQty,
+                        "deliveredQty" to 0,
+                        "missingQty" to 0,
+                        "shortReason" to "",
+                        "deliveryStatus" to "OUT_FOR_DELIVERY",
+                        "verificationMethod" to "",
+                        "deliveredAtMillis" to 0L
+                    )
+                },
+                "totalExpected" to totalExp,
+                "totalReceived" to totalRec,
+                "totalShortage" to totalShort,
+                "totalDelivered" to 0,
+                "extraAllowed" to allowExtraQty,
+                "dispatchCodeMasked" to com.example.util.DispatchUtils.maskDispatchCode(cleanCode),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            tx.set(batchRef, batchPayload)
+
+            DispatchBatch(
+                id = batchRef.id,
+                batchCode = shortBatchCode,
+                partnerId = verifiedUid,
+                partnerName = partnerName.trim(),
+                dateString = today,
+                session = session,
+                dispatchTimeMillis = nowMillis,
+                status = "OUT_FOR_DELIVERY",
+                factoryIds = facIds,
+                items = normalizedItems,
+                totalExpected = totalExp,
+                totalReceived = totalRec,
+                totalShortage = totalShort,
+                totalDelivered = 0,
+                extraAllowed = allowExtraQty,
+                dispatchCodeMasked = com.example.util.DispatchUtils.maskDispatchCode(cleanCode)
+            )
+        }.await()
+
+        created
+    }.onFailure { if (it is CancellationException) throw it }
+
+    /**
+     * Completes bulk delivery at a single factory collection point inside a Dispatch Batch.
+     * Transitions strictly from OUT_FOR_DELIVERY -> DELIVERED using factory QR/code verification.
+     */
+    suspend fun completeFactoryBulkDelivery(
+        partnerId: String,
+        batchId: String,
+        factory: Factory,
+        verificationCodeInput: String,
+        deliveredQty: Int,
+        shortReason: String,
+        verificationMethod: String = "CODE"
+    ): Result<String> = runCatching {
+        val verifiedUid = requireUserId(partnerId)
+        val cleanInput = verificationCodeInput.trim().uppercase(Locale.US)
+        val expectedFactoryCode = com.example.util.DispatchUtils.factoryBulkCode(factory)
+        require(cleanInput.isNotBlank()) { "Factory QR ya Verification Code enter karein." }
+        require(deliveredQty >= 0) { "Delivered quantity negative nahi ho sakti." }
+
+        val codeMatchesFactory = cleanInput == expectedFactoryCode ||
+            cleanInput == factory.id.uppercase(Locale.US) ||
+            (factory.deliveryQrCode.isNotBlank() && cleanInput == factory.deliveryQrCode.trim().uppercase(Locale.US))
+        if (!codeMatchesFactory) {
+            // Also accept any active delivery_order groupCode/verificationCode at that factory today
+            val orderMatch = db.collection("delivery_orders")
+                .whereEqualTo("factoryId", factory.id)
+                .whereEqualTo("groupCode", cleanInput)
+                .limit(1)
+                .get().await()
+            val singleMatch = if (orderMatch.isEmpty) {
+                db.collection("delivery_orders")
+                    .whereEqualTo("factoryId", factory.id)
+                    .whereEqualTo("verificationCode", cleanInput)
+                    .limit(1)
+                    .get().await()
+            } else orderMatch
+            require(!singleMatch.isEmpty) {
+                "Galat Factory QR / Code. Sahi code ($expectedFactoryCode ya factory order code) enter karein."
+            }
+        }
+
+        val batchRef = db.collection("dispatch_batches").document(batchId)
+        val nowMillis = System.currentTimeMillis()
+        val message = db.runTransaction { tx ->
+            val snap = tx.get(batchRef)
+            if (!snap.exists()) throw IllegalStateException("Dispatch batch nahi mila.")
+            if (snap.getString("partnerId") != verifiedUid) throw IllegalStateException("Yeh batch aapko assigned nahi hai.")
+            val currentBatchStatus = snap.getString("status").orEmpty()
+            if (currentBatchStatus == "DELIVERED") throw IllegalStateException("Yeh poora batch pehle hi DELIVERED ho chuka hai.")
+
+            @Suppress("UNCHECKED_CAST")
+            val rawItems = (snap.get("items") as? List<Map<String, Any>>).orEmpty()
+            var found = false
+            val updatedItems = rawItems.map { map ->
+                val fId = map["factoryId"] as? String ?: ""
+                if (fId == factory.id) {
+                    found = true
+                    val itemStatus = map["deliveryStatus"] as? String ?: "OUT_FOR_DELIVERY"
+                    if (itemStatus == "DELIVERED") throw IllegalStateException("${factory.name} pehle hi DELIVERED mark ho chuka hai.")
+                    val dispatched = (map["receivedQty"] as? Number)?.toInt() ?: 0
+                    if (deliveredQty > dispatched) throw IllegalStateException("Delivered ($deliveredQty) Dispatched ($dispatched) se zyada nahi ho sakti.")
+                    val missing = (dispatched - deliveredQty).coerceAtLeast(0)
+                    if (missing > 0 && shortReason.trim().length < 3) {
+                        throw IllegalStateException("Short delivery ($missing missing) ke liye kaaran likhein.")
+                    }
+                    map.toMutableMap().apply {
+                        this["deliveredQty"] = deliveredQty
+                        this["missingQty"] = missing
+                        this["shortReason"] = shortReason.trim()
+                        this["deliveryStatus"] = "DELIVERED"
+                        this["verificationMethod"] = verificationMethod
+                        this["deliveredAtMillis"] = nowMillis
+                    }
+                } else map
+            }
+            if (!found) throw IllegalStateException("${factory.name} is dispatch batch mein shamil nahi hai.")
+
+            val totalDelivered = updatedItems.sumOf { (it["deliveredQty"] as? Number)?.toInt() ?: 0 }
+            val allDelivered = updatedItems.all { (it["deliveryStatus"] as? String) == "DELIVERED" }
+            val nextBatchStatus = if (allDelivered) "DELIVERED" else "PARTIALLY_DELIVERED"
+
+            val updates = hashMapOf<String, Any>(
+                "items" to updatedItems,
+                "totalDelivered" to totalDelivered,
+                "status" to nextBatchStatus
+            )
+            if (allDelivered) updates["completedAt"] = FieldValue.serverTimestamp()
+            tx.update(batchRef, updates)
+            "${factory.name} collection point par $deliveredQty tiffin DELIVERED mark ho gaye!"
+        }.await()
+
+        message
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {

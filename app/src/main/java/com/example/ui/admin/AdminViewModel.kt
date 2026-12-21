@@ -42,6 +42,9 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     val upiAccounts: StateFlow<List<UpiAccount>> = repo.observeUpiAccounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val upiAdminMeta: StateFlow<List<UpiAccountAdminMeta>> = repo.observeUpiAdminMeta().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val universalCodes: StateFlow<List<UniversalCode>> = repo.observeUniversalCodes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val activeDispatchCode: StateFlow<DispatchCodeRecord?> = repo.observeActiveDispatchCode().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val dispatchBatches: StateFlow<List<DispatchBatch>> = repo.observeDispatchBatches().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val kitchenEntries: StateFlow<List<KitchenProduction>> = repo.observeKitchenReadyEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -79,10 +82,26 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
         pinEnabled: Boolean,
         prevSummary: String,
         reason: String = "",
-        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() })
+        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() }),
+        disabledFactoryIds: List<String> = emptyList()
     ) = launchAction("Partner updated & synced.") {
-        repo.updatePartnerAssignment(partnerUid, status, factory, routes, rate, pinEnabled, prevSummary, reason, assignedFactoryIds)
+        repo.updatePartnerAssignment(partnerUid, status, factory, routes, rate, pinEnabled, prevSummary, reason, assignedFactoryIds, disabledFactoryIds)
     }
+
+    fun togglePartnerFactoryDisabled(partner: DeliveryPartnerProfile, factoryId: String, disable: Boolean) =
+        launchAction(if (disable) "Factory assignment temporarily disabled." else "Factory assignment re-enabled.") {
+            repo.togglePartnerFactoryDisabled(partner, factoryId, disable)
+        }
+
+    fun transferFactory(factory: com.example.data.Factory, fromPartnerUid: String, toPartnerUid: String) =
+        launchAction("${factory.name} transferred successfully.") {
+            repo.transferFactoryBetweenPartners(factory, fromPartnerUid, toPartnerUid)
+        }
+
+    fun matchFactoryRequestToExisting(req: FactoryRequest, existingFactory: com.example.data.Factory, note: String = "") =
+        launchAction("Request matched to ${existingFactory.name}.") {
+            repo.matchExistingFactoryRequest(req, existingFactory, note)
+        }
 
     fun resetPartnerPin(partnerUid: String) =
         launchAction("Shift PIN reset.") { repo.resetPartnerShiftPin(partnerUid) }
@@ -189,6 +208,27 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     fun savePaymentSettings(upiId: String, accountName: String, defaultQrUrl: String, instructions: String) =
         launchAction("Payment settings & UPI QR updated!") {
             repo.savePaymentSettings(upiId, accountName, defaultQrUrl, instructions)
+        }
+
+    fun rotateDispatchCode(validityHours: Int = 12) =
+        launchAction("New random one-time Dispatch Code generated!") {
+            repo.generateAndRotateDispatchCode(validityHours).map { }
+        }
+
+    fun ensureFreshDispatchCode() {
+        viewModelScope.launch {
+            repo.syncUsedSlotAndRotateIfConsumed()
+        }
+    }
+
+    fun saveFactoryReadyQty(factoryId: String, dateString: String, session: String, readyQty: Int) =
+        launchAction("Ready tiffin quantity updated.") {
+            repo.saveFactoryReadyQty(factoryId, dateString, session, readyQty)
+        }
+
+    fun notifyCustomersForBatch(factoryId: String, factoryName: String, session: String, stageLabel: String, batchCode: String) =
+        launchAction("Factory status notification sent to customers.") {
+            repo.notifyCustomersForFactoryBatch(factoryId, factoryName, session, stageLabel, batchCode).map { }
         }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {

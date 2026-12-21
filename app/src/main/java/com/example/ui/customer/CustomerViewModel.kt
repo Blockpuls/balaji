@@ -5,10 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -86,6 +90,13 @@ class CustomerViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val beneficiaryDeliveries: StateFlow<List<DeliveryOrder>> = repository.observeBeneficiaryDeliveries(userId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val factoryDispatchBatches: StateFlow<List<DispatchBatch>> = profile
+        .map { it?.factoryId.orEmpty() }
+        .distinctUntilChanged()
+        .flatMapLatest { fid -> repository.observeFactoryDispatchBatches(fid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _selectedPlan = MutableStateFlow<SubscriptionPlan?>(null)
@@ -255,7 +266,9 @@ class CustomerViewModel(
         contactPhone: String,
         latitude: Double,
         longitude: Double,
-        onSuccess: () -> Unit = {}
+        onSuccess: () -> Unit = {},
+        contactPerson: String = "",
+        reason: String = ""
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -269,7 +282,9 @@ class CustomerViewModel(
                 contactPhone = contactPhone,
                 latitude = latitude,
                 longitude = longitude,
-                existingFactories = factories.value
+                existingFactories = factories.value,
+                contactPerson = contactPerson,
+                reason = reason
             )
             _banner.value = res.fold(
                 onSuccess = {

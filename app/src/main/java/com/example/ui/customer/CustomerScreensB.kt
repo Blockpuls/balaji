@@ -46,7 +46,7 @@ fun CustomerProfileEditScreen(
     factories: List<Factory> = emptyList(),
     myFactoryRequests: List<FactoryRequest> = emptyList(),
     onLocationCaptured: (Double, Double) -> Unit = { _, _ -> },
-    onSubmitFactoryRequest: (String, String, String, String, String, Double, Double, () -> Unit) -> Unit = { _, _, _, _, _, _, _, _ -> }
+    onSubmitFactoryRequest: (String, String, String, String, String, Double, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
     var phone by remember(profile?.phone) { mutableStateOf(profile?.phone.orEmpty()) }

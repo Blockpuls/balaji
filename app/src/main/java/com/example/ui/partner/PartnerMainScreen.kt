@@ -23,6 +23,7 @@ import com.example.ui.theme.*
 enum class PartnerRoute {
     DASHBOARD,
     MY_FACTORY,
+    DISPATCH,
     MORNING,
     EVENING,
     CUSTOMERS,
@@ -64,6 +65,9 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val notifications by vm.notifications.collectAsStateWithLifecycle()
     val notificationReads by vm.notificationReads.collectAsStateWithLifecycle()
     val factories by vm.factories.collectAsStateWithLifecycle()
+    val dispatchBatches by vm.dispatchBatches.collectAsStateWithLifecycle()
+    val factoryOrders by vm.factoryOrders.collectAsStateWithLifecycle()
+    val unlockedDispatchCode by vm.unlockedDispatchCode.collectAsStateWithLifecycle()
     val selectedFactoryId by vm.selectedFactoryId.collectAsStateWithLifecycle()
     val rapidResult by vm.rapidResult.collectAsStateWithLifecycle()
     val selectedOrderId by vm.selectedOrderId.collectAsStateWithLifecycle()
@@ -178,8 +182,31 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                 )
                 PartnerRoute.MY_FACTORY -> PartnerFactoryScreen(
                     partnerProfile = partnerProfile,
+                    factories = factories,
                     orders = orders,
+                    onOpenDispatch = { currentRoute = PartnerRoute.DISPATCH },
                     onOpenRequests = { currentRoute = PartnerRoute.FACTORY_REQUESTS },
+                    onBack = { currentRoute = PartnerRoute.DASHBOARD }
+                )
+                PartnerRoute.DISPATCH -> PartnerDispatchScreen(
+                    userProfile = userProfile,
+                    partnerProfile = partnerProfile,
+                    factories = factories,
+                    factoryOrders = factoryOrders,
+                    dispatchBatches = dispatchBatches,
+                    unlockedDispatchCode = unlockedDispatchCode,
+                    isActivePartner = isActivePartner,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onValidateCode = vm::validateDispatchCode,
+                    onClearUnlockedCode = vm::clearUnlockedDispatchCode,
+                    onConfirmBatch = { session, entries, allowExtra ->
+                        vm.confirmDispatchBatch(session, entries, allowExtra)
+                    },
+                    onCompleteFactoryDelivery = { batchId, factory, code, qty, reason, method, onOk ->
+                        vm.completeFactoryBulkDelivery(batchId, factory, code, qty, reason, method, onOk)
+                    },
                     onBack = { currentRoute = PartnerRoute.DASHBOARD }
                 )
                 PartnerRoute.MORNING -> PartnerShiftDeliveriesScreen(
@@ -271,8 +298,18 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onDismissBanner = vm::clearBanner,
                     onSubmit = { type, qty, desc -> vm.submitFactoryRequest(type, qty, desc) },
                     onBack = { currentRoute = PartnerRoute.MORE },
-                    onSubmitAddFactory = { name, addr, city, pin, phone, lat, lng ->
-                        vm.submitFactoryAddRequest(name, addr, city, pin, phone, lat, lng)
+                    onSubmitAddFactory = { name, addr, city, pin, phone, lat, lng, contactPerson, reason ->
+                        vm.submitFactoryAddRequest(
+                            factoryName = name,
+                            address = addr,
+                            city = city,
+                            pinCode = pin,
+                            contactPhone = phone,
+                            latitude = lat,
+                            longitude = lng,
+                            contactPerson = contactPerson,
+                            reason = reason
+                        )
                     }
                 )
                 PartnerRoute.EARNINGS -> PartnerEarningsScreen(
@@ -364,12 +401,13 @@ private fun PartnerMoreMenuScreen(
 
             HairlineCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp)) {
-                    DetailNavigationRow(Icons.Outlined.Factory, "My Assigned Factory", "Routes & shift timings", { onOpenRoute(PartnerRoute.MY_FACTORY) })
+                    DetailNavigationRow(Icons.Outlined.Factory, "My Assigned Factory", "Assigned factories & timings", { onOpenRoute(PartnerRoute.MY_FACTORY) })
+                    DetailNavigationRow(Icons.Outlined.LocalShipping, "Bulk Dispatch & Factory Drop", "Code verify, batches & drop confirm", { onOpenRoute(PartnerRoute.DISPATCH) })
                     DetailNavigationRow(Icons.Outlined.Group, "Customer List", "Assigned route customers", { onOpenRoute(PartnerRoute.CUSTOMERS) })
                     DetailNavigationRow(Icons.Outlined.PendingActions, "Pending Deliveries", "All incomplete drops", { onOpenRoute(PartnerRoute.PENDING) })
                     DetailNavigationRow(Icons.Outlined.TaskAlt, "Completed Deliveries", "Verified drops", { onOpenRoute(PartnerRoute.COMPLETED) })
                     DetailNavigationRow(Icons.Outlined.History, "Delivery History", "Orders & verification audit logs", { onOpenRoute(PartnerRoute.HISTORY) })
-                    DetailNavigationRow(Icons.Outlined.AssignmentLate, "Factory Requests", "Shortages & operational issues", { onOpenRoute(PartnerRoute.FACTORY_REQUESTS) }, showDivider = false)
+                    DetailNavigationRow(Icons.Outlined.AssignmentLate, "Factory Requests", "Shortages & new factory requests", { onOpenRoute(PartnerRoute.FACTORY_REQUESTS) }, showDivider = false)
                 }
             }
 

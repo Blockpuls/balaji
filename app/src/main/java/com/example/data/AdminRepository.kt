@@ -274,25 +274,36 @@ class AdminRepository(private val db: FirebaseFirestore) {
         shiftPinEnabled: Boolean,
         previousSummary: String,
         reason: String = "",
-        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() })
+        assignedFactoryIds: List<String> = listOfNotNull(factory?.id?.takeIf { it.isNotBlank() }),
+        disabledFactoryIds: List<String> = emptyList()
     ): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
         val ref = db.collection("delivery_partners").document(partnerUid)
+        val existingSnap = ref.get().await()
+        @Suppress("UNCHECKED_CAST")
+        val oldFactoryIds = ((existingSnap.get("assignedFactoryIds") as? List<String>).orEmpty() +
+            listOfNotNull(existingSnap.getString("assignedFactoryId")?.takeIf { it.isNotBlank() }))
+            .filter { it.isNotBlank() }.toSet()
+
         val cleanIds = assignedFactoryIds.filter { it.isNotBlank() }.distinct()
+        val cleanDisabled = disabledFactoryIds.filter { it in cleanIds }.distinct()
+        val primaryFactory = factory?.takeIf { it.id in cleanIds }
         val data = hashMapOf<String, Any>(
             "status" to status,
-            "assignedFactoryId" to (factory?.id ?: cleanIds.firstOrNull().orEmpty()),
-            "assignedFactoryName" to (factory?.name ?: ""),
-            "assignedFactoryLocation" to (factory?.location?.ifBlank { factory.address } ?: ""),
+            "assignedFactoryId" to (primaryFactory?.id ?: cleanIds.firstOrNull().orEmpty()),
+            "assignedFactoryName" to (primaryFactory?.name ?: ""),
+            "assignedFactoryLocation" to (primaryFactory?.location?.ifBlank { primaryFactory.address } ?: ""),
             "assignedFactoryIds" to cleanIds,
+            "disabledFactoryIds" to cleanDisabled,
             "assignedRoutes" to routes.trim(),
             "perDeliveryRate" to perDeliveryRate.coerceAtLeast(0.0),
             "earningsConfigured" to (perDeliveryRate > 0.0),
             "shiftPinEnabled" to shiftPinEnabled,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (ref.get().await().exists()) {
-            ref.update(data).await()
+        val batch = db.batch()
+        if (existingSnap.exists()) {
+            batch.update(ref, data)
         } else {
             val uSnap = db.collection("users").document(partnerUid).get().await()
             data["name"] = uSnap.getString("displayName") ?: "Delivery Partner"
@@ -301,13 +312,111 @@ class AdminRepository(private val db: FirebaseFirestore) {
             data["morningTiming"] = "12:30 PM – 2:00 PM"
             data["eveningTiming"] = "7:00 PM – 9:00 PM"
             data["shiftPinHash"] = ""
-            ref.set(data).await()
+            batch.set(ref, data)
         }
+        // Keep factories/{id}.assignedPartnerIds strictly in sync with Admin assignment
+        val newSet = cleanIds.toSet()
+        (newSet - oldFactoryIds).forEach { fid ->
+            batch.update(db.collection("factories").document(fid), "assignedPartnerIds", FieldValue.arrayUnion(partnerUid))
+        }
+        (oldFactoryIds - newSet).forEach { fid ->
+            batch.update(db.collection("factories").document(fid), "assignedPartnerIds", FieldValue.arrayRemove(partnerUid))
+        }
+        batch.commit().await()
         writeAudit(
             admin, "PARTNER_UPDATE", "delivery_partners", partnerUid,
-            previousSummary, "status=$status, factories=${cleanIds.joinToString(",")}, rate=$perDeliveryRate", reason
+            previousSummary, "status=$status, factories=${cleanIds.joinToString(",")}, disabled=${cleanDisabled.joinToString(",")}, rate=$perDeliveryRate", reason
         )
-        sendNotification(partnerUid, "Partner Status / Assignment Updated", "Status: $status · Factories: ${cleanIds.size} assigned", "delivery")
+        sendNotification(partnerUid, "Partner Status / Assignment Updated", "Status: $status · Active Factories: ${(cleanIds - cleanDisabled.toSet()).size}", "delivery")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun togglePartnerFactoryDisabled(
+        partner: DeliveryPartnerProfile,
+        factoryId: String,
+        disable: Boolean
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val ref = db.collection("delivery_partners").document(partner.uid)
+        if (disable) {
+            ref.update(
+                "disabledFactoryIds", FieldValue.arrayUnion(factoryId),
+                "updatedAt", FieldValue.serverTimestamp()
+            ).await()
+        } else {
+            ref.update(
+                "disabledFactoryIds", FieldValue.arrayRemove(factoryId),
+                "updatedAt", FieldValue.serverTimestamp()
+            ).await()
+        }
+        writeAudit(
+            admin,
+            if (disable) "FACTORY_ASSIGNMENT_DISABLED" else "FACTORY_ASSIGNMENT_ENABLED",
+            "delivery_partners",
+            partner.uid,
+            factoryId,
+            if (disable) "disabled" else "enabled"
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun transferFactoryBetweenPartners(
+        factory: Factory,
+        fromPartnerUid: String,
+        toPartnerUid: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(fromPartnerUid != toPartnerUid && toPartnerUid.isNotBlank()) { "Select a different target partner." }
+        val toRef = db.collection("delivery_partners").document(toPartnerUid)
+        val toSnap = toRef.get().await()
+        require(toSnap.exists()) { "Target partner record not found." }
+        val batch = db.batch()
+        if (fromPartnerUid.isNotBlank()) {
+            val fromRef = db.collection("delivery_partners").document(fromPartnerUid)
+            val fromSnap = fromRef.get().await()
+            if (fromSnap.exists()) {
+                @Suppress("UNCHECKED_CAST")
+                val oldList = (fromSnap.get("assignedFactoryIds") as? List<String>).orEmpty().filter { it != factory.id }
+                val newPrimary = if (fromSnap.getString("assignedFactoryId") == factory.id) oldList.firstOrNull().orEmpty() else fromSnap.getString("assignedFactoryId").orEmpty()
+                batch.update(
+                    fromRef,
+                    mapOf(
+                        "assignedFactoryIds" to oldList,
+                        "assignedFactoryId" to newPrimary,
+                        "disabledFactoryIds" to FieldValue.arrayRemove(factory.id),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.update(db.collection("factories").document(factory.id), "assignedPartnerIds", FieldValue.arrayRemove(fromPartnerUid))
+        }
+        batch.update(
+            toRef,
+            mapOf(
+                "assignedFactoryIds" to FieldValue.arrayUnion(factory.id),
+                "disabledFactoryIds" to FieldValue.arrayRemove(factory.id),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        if (toSnap.getString("assignedFactoryId").isNullOrBlank()) {
+            batch.update(
+                toRef,
+                mapOf(
+                    "assignedFactoryId" to factory.id,
+                    "assignedFactoryName" to factory.name,
+                    "assignedFactoryLocation" to factory.location.ifBlank { factory.address }
+                )
+            )
+        }
+        batch.update(
+            db.collection("factories").document(factory.id),
+            mapOf(
+                "assignedPartnerIds" to FieldValue.arrayUnion(toPartnerUid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.commit().await()
+        writeAudit(admin, "FACTORY_TRANSFERRED", "factories", factory.id, fromPartnerUid, toPartnerUid, "Transferred ${factory.name}")
+        if (fromPartnerUid.isNotBlank()) sendNotification(fromPartnerUid, "Factory Transferred", "${factory.name} was transferred by Admin.", "delivery")
+        sendNotification(toPartnerUid, "New Factory Assigned", "${factory.name} has been assigned to you by Admin.", "delivery")
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun resetPartnerShiftPin(partnerUid: String): Result<Unit> = runCatching {
@@ -377,6 +486,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
 
     suspend fun approveFactoryAddRequest(req: FactoryRequest, adminNote: String = ""): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
+        // Rule: Approved factory joins Master List ONLY — NEVER auto-assign to any partner!
         val factoryPayload = hashMapOf<String, Any>(
             "name" to req.factoryName.trim(),
             "address" to req.address.trim(),
@@ -385,9 +495,11 @@ class AdminRepository(private val db: FirebaseFirestore) {
             "location" to "${req.address.trim()}, ${req.city.trim().ifBlank { "Jaipur" }}",
             "latitude" to req.latitude,
             "longitude" to req.longitude,
-            "contactName" to req.partnerName.trim(),
+            "contactName" to req.contactPerson.ifBlank { req.partnerName }.trim(),
             "contactPhone" to req.contactPhone.trim(),
-            "assignedPartnerIds" to if (req.requesterRole == "delivery_partner" && req.partnerId.isNotBlank()) listOf(req.partnerId) else emptyList<String>(),
+            "collectionPoint" to "Main Gate Collection Point",
+            "deliveryQrCode" to "",
+            "assignedPartnerIds" to emptyList<String>(),
             "active" to true,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -396,21 +508,38 @@ class AdminRepository(private val db: FirebaseFirestore) {
         db.collection("factory_requests").document(req.id).update(
             mapOf(
                 "status" to "Approved",
-                "adminResponse" to adminNote.trim().ifBlank { "Factory approved and added." },
+                "adminResponse" to adminNote.trim().ifBlank { "Approved & added to Factory Master List. Assign a partner from Admin Panel." },
                 "createdFactoryId" to newFactoryId,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
         val targetUid = req.requesterId.ifBlank { req.partnerId }
         if (targetUid.isNotBlank()) {
-            if (req.requesterRole == "customer") {
-                db.collection("users").document(targetUid).update(
-                    mapOf("factoryId" to newFactoryId, "factoryName" to req.factoryName.trim())
-                ).await()
-            }
-            sendNotification(targetUid, "Factory Request Approved", "${req.factoryName} has been added and linked.", "delivery")
+            sendNotification(
+                targetUid,
+                "Factory Request Approved",
+                "${req.factoryName} Master List mein jod di gayi hai (Assignment Admin dwara hoga).",
+                "delivery"
+            )
         }
-        writeAudit(admin, "FACTORY_REQUEST_APPROVED_CREATED", "factories", newFactoryId, "", "fromReq=${req.id}, name=${req.factoryName}")
+        writeAudit(admin, "FACTORY_REQUEST_APPROVED_CREATED", "factories", newFactoryId, "", "fromReq=${req.id}, name=${req.factoryName}, autoAssigned=false")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun matchExistingFactoryRequest(req: FactoryRequest, existingFactory: Factory, adminNote: String = ""): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        db.collection("factory_requests").document(req.id).update(
+            mapOf(
+                "status" to "Approved",
+                "createdFactoryId" to existingFactory.id,
+                "adminResponse" to adminNote.trim().ifBlank { "Matched to existing factory: ${existingFactory.name}" },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        val targetUid = req.requesterId.ifBlank { req.partnerId }
+        if (targetUid.isNotBlank()) {
+            sendNotification(targetUid, "Factory Matched", "Aapki request '${req.factoryName}' pehle se maujood factory '${existingFactory.name}' se match ki gayi hai.", "delivery")
+        }
+        writeAudit(admin, "FACTORY_REQUEST_MATCHED_EXISTING", "factory_requests", req.id, req.factoryName, existingFactory.id)
     }.onFailure { if (it is CancellationException) throw it }
 
     // --- FACTORY MANAGEMENT ---
@@ -427,6 +556,8 @@ class AdminRepository(private val db: FirebaseFirestore) {
             "longitude" to factory.longitude,
             "contactName" to factory.contactName.trim(),
             "contactPhone" to factory.contactPhone.trim(),
+            "collectionPoint" to factory.collectionPoint.trim().ifBlank { "Main Gate Collection Point" },
+            "deliveryQrCode" to factory.deliveryQrCode.trim().uppercase(Locale.US),
             "assignedPartnerIds" to factory.assignedPartnerIds.distinct(),
             "active" to factory.active,
             "updatedAt" to FieldValue.serverTimestamp()
@@ -1237,6 +1368,167 @@ class AdminRepository(private val db: FirebaseFirestore) {
             admin, "SETTINGS_UPDATED", "business_settings", "app_config", "",
             "upi=${config.upiId}, flags=[hol=${config.holidaysEnabled},ref=${config.referralsEnabled},wal=${config.walletEnabled},rev=${config.reviewsEnabled}]"
         )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    // --- SMART DISPATCH CODE & BULK DISPATCH MANAGEMENT ---
+    fun observeActiveDispatchCode(): Flow<DispatchCodeRecord?> = callbackFlow {
+        val reg = db.collection("dispatch_codes").document("active")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                val rec = snap?.toObject(DispatchCodeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                trySend(rec)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeDispatchBatches(): Flow<List<DispatchBatch>> =
+        observeQuery("dispatch_batches") { it.collection("dispatch_batches") }
+
+    fun observeKitchenReadyEntries(): Flow<List<KitchenProduction>> =
+        observeQuery("kitchen_production") { it.collection("kitchen_production") }
+
+    suspend fun generateAndRotateDispatchCode(validityHours: Int = 12): Result<String> = runCatching {
+        val admin = requireSuperAdmin()
+        val activeRef = db.collection("dispatch_codes").document("active")
+        val existingSnap = activeRef.get().await()
+        val previousCode = existingSnap.getString("activeCode").orEmpty().trim().uppercase(Locale.US)
+        val nextVersion = ((existingSnap.get("version") as? Number)?.toInt() ?: 0) + 1
+
+        var newCode = com.example.util.DispatchUtils.generateSecureDispatchCode(8)
+        if (newCode == previousCode) newCode = com.example.util.DispatchUtils.generateSecureDispatchCode(8)
+        val expiresAt = System.currentTimeMillis() + (validityHours.coerceIn(1, 48) * 3_600_000L)
+
+        val batch = db.batch()
+        if (previousCode.isNotBlank()) {
+            batch.set(
+                db.collection("dispatch_code_slots").document(previousCode),
+                hashMapOf("active" to false, "used" to true),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+        }
+        batch.set(
+            db.collection("dispatch_code_slots").document(newCode),
+            hashMapOf(
+                "active" to true,
+                "used" to false,
+                "expiresAtMillis" to expiresAt,
+                "createdBy" to admin.uid,
+                "usedByPartnerId" to "",
+                "usedByPartnerName" to "",
+                "batchId" to "",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            activeRef,
+            hashMapOf(
+                "activeCode" to newCode,
+                "active" to true,
+                "used" to false,
+                "expiresAtMillis" to expiresAt,
+                "createdBy" to admin.uid,
+                "usedByPartnerId" to "",
+                "usedByPartnerName" to "",
+                "batchId" to "",
+                "version" to nextVersion,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.commit().await()
+        writeAudit(
+            admin, "DISPATCH_CODE_GENERATED", "dispatch_codes", "active",
+            com.example.util.DispatchUtils.maskDispatchCode(previousCode),
+            com.example.util.DispatchUtils.maskDispatchCode(newCode),
+            "Rotated one-time dispatch code v$nextVersion"
+        )
+        newCode
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun syncUsedSlotAndRotateIfConsumed(): Result<Boolean> = runCatching {
+        val activeRef = db.collection("dispatch_codes").document("active")
+        val snap = activeRef.get().await()
+        if (!snap.exists()) {
+            generateAndRotateDispatchCode().getOrThrow()
+            return@runCatching true
+        }
+        val code = snap.getString("activeCode").orEmpty().trim().uppercase(Locale.US)
+        val expires = (snap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
+        if (code.isBlank() || (expires > 0L && expires <= System.currentTimeMillis())) {
+            generateAndRotateDispatchCode().getOrThrow()
+            return@runCatching true
+        }
+        val slotSnap = db.collection("dispatch_code_slots").document(code).get().await()
+        val slotUsed = slotSnap.getBoolean("used") ?: false
+        if (slotUsed || !slotSnap.exists()) {
+            generateAndRotateDispatchCode().getOrThrow()
+            return@runCatching true
+        }
+        false
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun saveFactoryReadyQty(
+        factoryId: String,
+        dateString: String,
+        session: String,
+        readyQty: Int
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val cleanQty = readyQty.coerceAtLeast(0)
+        val docId = "${dateString}_${session.lowercase(Locale.US)}_$factoryId"
+        db.collection("kitchen_production").document(docId).set(
+            hashMapOf(
+                "dateString" to dateString,
+                "morningCount" to if (session.equals("Morning", true)) cleanQty else 0,
+                "eveningCount" to if (session.equals("Evening", true)) cleanQty else 0,
+                "bothCount" to 0,
+                "totalMeals" to cleanQty
+            )
+        ).await()
+        writeAudit(admin, "FACTORY_READY_QTY_UPDATED", "kitchen_production", docId, "", "ready=$cleanQty")
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun notifyCustomersForFactoryBatch(
+        factoryId: String,
+        factoryName: String,
+        session: String,
+        stageLabel: String,
+        batchCode: String
+    ): Result<Int> = runCatching {
+        val admin = requireSuperAdmin()
+        val usersSnap = db.collection("users").whereEqualTo("factoryId", factoryId).get().await()
+        val targets = usersSnap.documents.filter { it.getString("role") != "delivery_partner" && it.getString("role") != "super_admin" }
+        val batch = db.batch()
+        val msg = when (stageLabel) {
+            "DELIVERED" -> "$factoryName collection point par $session tiffin pahunch chuke hain (Batch $batchCode). Note: yeh vyaktigat customer collection nahi hai."
+            "OUT_FOR_DELIVERY" -> "$factoryName ke liye $session tiffin dispatch ho chuke hain (Batch $batchCode)."
+            else -> "$factoryName ke $session tiffin kitchen mein taiyar ho rahe hain."
+        }
+        val title = when (stageLabel) {
+            "DELIVERED" -> "Delivered at Factory"
+            "OUT_FOR_DELIVERY" -> "Dispatched"
+            else -> "Meal Prepared"
+        }
+        targets.take(400).forEach { doc ->
+            val ref = db.collection("notifications").document()
+            batch.set(
+                ref,
+                hashMapOf(
+                    "userId" to doc.id,
+                    "title" to title,
+                    "body" to msg,
+                    "type" to "delivery",
+                    "dedupeKey" to "${batchCode}_$stageLabel",
+                    "isRead" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        if (targets.isNotEmpty()) batch.commit().await()
+        writeAudit(admin, "BATCH_STAGE_NOTIFICATION", "dispatch_batches", batchCode, "", "$stageLabel to ${targets.size} customers at $factoryName")
+        targets.size
     }.onFailure { if (it is CancellationException) throw it }
 
     companion object {

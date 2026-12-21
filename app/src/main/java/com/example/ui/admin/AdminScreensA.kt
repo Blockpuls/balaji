@@ -368,12 +368,15 @@ fun AdminPartnersScreen(
     onAddPayout: (String, Double, String, String, String) -> Unit,
     onResolveRequest: (String, String, String, String) -> Unit,
     onBack: () -> Unit,
-    onApproveAddFactory: (FactoryRequest) -> Unit = {}
+    onApproveAddFactory: (FactoryRequest) -> Unit = {},
+    onMatchExistingFactory: (FactoryRequest, Factory, String) -> Unit = { _, _, _ -> }
 ) {
     var tab by remember { mutableStateOf(0) }
     var editingPartner by remember { mutableStateOf<DeliveryPartnerProfile?>(null) }
     var payoutPartnerId by remember { mutableStateOf<String?>(null) }
     var earningPartnerId by remember { mutableStateOf<String?>(null) }
+    var editRequestTarget by remember { mutableStateOf<FactoryRequest?>(null) }
+    var matchRequestTarget by remember { mutableStateOf<FactoryRequest?>(null) }
 
     editingPartner?.let { p ->
         var status by remember { mutableStateOf(p.status) }
@@ -537,13 +540,19 @@ fun AdminPartnersScreen(
                 }
             } else {
                 if (factoryRequests.isEmpty()) {
-                    CustomerEmptyState(Icons.Outlined.Assignment, "No factory requests", "Requests submitted by Delivery Partners appear here.")
+                    CustomerEmptyState(Icons.Outlined.Assignment, "No factory requests", "Requests submitted by Customers & Delivery Partners appear here.")
                 } else {
                     factoryRequests.sortedByDescending { it.createdAt }.forEach { req ->
+                        val possibleDup = remember(req, factories) {
+                            factories.firstOrNull { f ->
+                                f.name.equals(req.factoryName.trim(), true) ||
+                                    (req.address.isNotBlank() && f.address.contains(req.address.trim().take(10), true))
+                            }
+                        }
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${req.requestType} · ${req.partnerName.ifBlank { if (req.requesterRole == "customer") "Customer" else "Partner" }}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text("${req.requestType} · ${req.partnerName.ifBlank { if (req.requesterRole == "customer") "Customer" else "Partner" }} (${if (req.requesterRole == "customer") "Customer" else "Partner"})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                     StatusChip(req.status)
                                 }
                                 Text(
@@ -552,12 +561,24 @@ fun AdminPartnersScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Text(req.description, style = MaterialTheme.typography.bodySmall)
+                                if (req.contactPerson.isNotBlank() || req.contactPhone.isNotBlank()) {
+                                    Text("Contact: ${listOf(req.contactPerson, req.contactPhone).filter { it.isNotBlank() }.joinToString(" · ")}", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
+                                }
+                                Text(req.reason.ifBlank { req.description }, style = MaterialTheme.typography.bodySmall)
+                                if (req.requestType == "Add Factory" && possibleDup != null && req.status == "Pending") {
+                                    SoftTag("Possible duplicate: ${possibleDup.name}", UrgentOrangeSoft, UrgentOrange)
+                                }
                                 if (req.status == "Pending" && !isBusy) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                         OutlinedEmeraldPill("Reject", accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { onResolveRequest(req.id, req.requesterId.ifBlank { req.partnerId }, "Rejected", "Request declined by Admin.") })
+                                        if (req.requestType == "Add Factory") {
+                                            OutlinedEmeraldPill("Edit & Approve", icon = Icons.Outlined.Edit, onClick = { editRequestTarget = req })
+                                            if (factories.isNotEmpty()) {
+                                                OutlinedEmeraldPill("Match Existing", icon = Icons.Outlined.Link, onClick = { matchRequestTarget = req })
+                                            }
+                                        }
                                         SolidEmeraldButton(
-                                            text = if (req.requestType == "Add Factory") "Approve & Add" else "Approve",
+                                            text = if (req.requestType == "Add Factory") "Approve to Master" else "Approve",
                                             height = 40.dp,
                                             onClick = {
                                                 if (req.requestType == "Add Factory") onApproveAddFactory(req)
@@ -572,6 +593,67 @@ fun AdminPartnersScreen(
                 }
             }
         }
+    }
+
+    editRequestTarget?.let { req ->
+        var fName by remember { mutableStateOf(req.factoryName) }
+        var fAddr by remember { mutableStateOf(req.address) }
+        var fCity by remember { mutableStateOf(req.city.ifBlank { "Jaipur" }) }
+        var fPin by remember { mutableStateOf(req.pinCode.ifBlank { "303007" }) }
+        var fContact by remember { mutableStateOf(req.contactPerson.ifBlank { req.partnerName }) }
+        var fPhone by remember { mutableStateOf(req.contactPhone) }
+        AlertDialog(
+            onDismissRequest = { editRequestTarget = null },
+            title = { Text("Edit & Approve Factory", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Adds to Master List ONLY. Partner assignment must be done explicitly by Admin.", style = MaterialTheme.typography.labelSmall, color = UrgentOrange)
+                    OutlinedTextField(value = fName, onValueChange = { fName = it }, label = { Text("Factory Name") }, singleLine = true)
+                    OutlinedTextField(value = fAddr, onValueChange = { fAddr = it }, label = { Text("Address") })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = fCity, onValueChange = { fCity = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = fPin, onValueChange = { fPin = it }, label = { Text("PIN") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = fContact, onValueChange = { fContact = it }, label = { Text("Contact Person") }, singleLine = true)
+                    OutlinedTextField(value = fPhone, onValueChange = { fPhone = it }, label = { Text("Contact Number") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onApproveAddFactory(req.copy(factoryName = fName, address = fAddr, city = fCity, pinCode = fPin, contactPerson = fContact, contactPhone = fPhone))
+                    editRequestTarget = null
+                }) { Text("Approve to Master", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { editRequestTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    matchRequestTarget?.let { req ->
+        var selectedId by remember { mutableStateOf(factories.firstOrNull()?.id.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { matchRequestTarget = null },
+            title = { Text("Match to Existing Factory", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Request: ${req.factoryName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    factories.forEach { f ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { selectedId = f.id }) {
+                            RadioButton(selected = selectedId == f.id, onClick = { selectedId = f.id })
+                            Text("${f.name} (${f.pinCode})", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    factories.firstOrNull { it.id == selectedId }?.let { ef ->
+                        onMatchExistingFactory(req, ef, "Matched duplicate request to ${ef.name}")
+                    }
+                    matchRequestTarget = null
+                }) { Text("Match & Close", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { matchRequestTarget = null }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -601,6 +683,8 @@ fun AdminFactoriesScreen(
         var lngText by remember { mutableStateOf(if (f.longitude != 0.0) f.longitude.toString() else "") }
         var contactName by remember { mutableStateOf(f.contactName) }
         var contactPhone by remember { mutableStateOf(f.contactPhone) }
+        var collectionPoint by remember { mutableStateOf(f.collectionPoint.ifBlank { "Main Gate Collection Point" }) }
+        var deliveryQrCode by remember { mutableStateOf(f.deliveryQrCode) }
         var active by remember { mutableStateOf(f.active) }
         AlertDialog(
             onDismissRequest = { editing = null },
@@ -632,6 +716,8 @@ fun AdminFactoriesScreen(
                     )
                     OutlinedTextField(value = contactName, onValueChange = { contactName = it }, label = { Text("Contact Name") }, singleLine = true)
                     OutlinedTextField(value = contactPhone, onValueChange = { contactPhone = it }, label = { Text("Contact Phone") }, singleLine = true)
+                    OutlinedTextField(value = collectionPoint, onValueChange = { collectionPoint = it }, label = { Text("Collection Point") }, singleLine = true)
+                    OutlinedTextField(value = deliveryQrCode, onValueChange = { deliveryQrCode = it.uppercase() }, label = { Text("Bulk Delivery QR/Code (optional)") }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Active")
                         Switch(checked = active, onCheckedChange = { active = it })
@@ -646,7 +732,9 @@ fun AdminFactoriesScreen(
                             city = city, pinCode = pinCode,
                             latitude = latText.toDoubleOrNull() ?: 0.0,
                             longitude = lngText.toDoubleOrNull() ?: 0.0,
-                            contactName = contactName, contactPhone = contactPhone, active = active
+                            contactName = contactName, contactPhone = contactPhone,
+                            collectionPoint = collectionPoint, deliveryQrCode = deliveryQrCode,
+                            active = active
                         )
                     )
                     editing = null
@@ -681,8 +769,8 @@ fun AdminFactoriesScreen(
                 CustomerEmptyState(Icons.Outlined.Factory, "No factories configured", "Add your first factory above to assign customers and delivery partners.")
             } else {
                 factories.forEach { f ->
-                    val fCust = users.count { it.factoryName.equals(f.name, true) }
-                    val fPartners = partners.count { it.assignedFactoryId == f.id }
+                    val fCust = users.count { it.factoryId == f.id || it.factoryName.equals(f.name, true) }
+                    val fPartners = partners.count { it.assignedFactoryId == f.id || f.id in it.assignedFactoryIds }
                     val fAm = deliveries.count { (it.factoryId == f.id || it.factory.equals(f.name, true)) && it.shift.equals("Morning", true) }
                     val fPm = deliveries.count { (it.factoryId == f.id || it.factory.equals(f.name, true)) && it.shift.equals("Evening", true) }
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {
@@ -693,6 +781,7 @@ fun AdminFactoriesScreen(
                             }
                             Text(listOf(f.location, f.address).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Customers: $fCust · Partners: $fPartners · AM/PM Orders: $fAm/$fPm", style = MaterialTheme.typography.bodySmall)
+                            Text("Bulk QR/Code: ${com.example.util.DispatchUtils.factoryBulkCode(f)} · ${f.collectionPoint.ifBlank { "Main Gate Collection Point" }}", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedEmeraldPill("Edit", icon = Icons.Outlined.Edit, onClick = { editing = f })
                                 OutlinedEmeraldPill("Delete", icon = Icons.Outlined.Delete, accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { deleteTarget = f })

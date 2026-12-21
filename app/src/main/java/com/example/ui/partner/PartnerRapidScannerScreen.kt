@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -439,14 +440,26 @@ fun PartnerRapidScannerScreen(
 fun PartnerFactoryAddRequestDialog(
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (name: String, address: String, city: String, pin: String, phone: String, lat: Double, lng: Double) -> Unit
+    onSubmit: (
+        name: String,
+        address: String,
+        city: String,
+        pin: String,
+        phone: String,
+        lat: Double,
+        lng: Double,
+        contactPerson: String,
+        reason: String
+    ) -> Unit
 ) {
     val context = LocalContext.current
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("Jaipur") }
     var pin by remember { mutableStateOf("303007") }
+    var contactPerson by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var reason by remember { mutableStateOf("") }
     var latText by remember { mutableStateOf("") }
     var lngText by remember { mutableStateOf("") }
 
@@ -454,14 +467,19 @@ fun PartnerFactoryAddRequestDialog(
         onDismissRequest = onDismiss,
         title = { Text("Request New Factory", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Factory Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address / Block *") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Full Address / Block *") }, modifier = Modifier.fillMaxWidth(), maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = pin, onValueChange = { pin = it }, label = { Text("PIN") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Contact Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                OutlinedTextField(value = contactPerson, onValueChange = { contactPerson = it }, label = { Text("Contact Person") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Contact Number") }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Request Reason") }, modifier = Modifier.fillMaxWidth(), maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = latText, onValueChange = { latText = it }, label = { Text("Lat (opt)") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     OutlinedTextField(value = lngText, onValueChange = { lngText = it }, label = { Text("Lng (opt)") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -485,7 +503,17 @@ fun PartnerFactoryAddRequestDialog(
                 text = "Submit",
                 enabled = !isBusy && name.isNotBlank() && address.isNotBlank(),
                 onClick = {
-                    onSubmit(name, address, city, pin, phone, latText.toDoubleOrNull() ?: 0.0, lngText.toDoubleOrNull() ?: 0.0)
+                    onSubmit(
+                        name,
+                        address,
+                        city,
+                        pin,
+                        phone,
+                        latText.toDoubleOrNull() ?: 0.0,
+                        lngText.toDoubleOrNull() ?: 0.0,
+                        contactPerson.trim(),
+                        reason.trim()
+                    )
                     onDismiss()
                 }
             )

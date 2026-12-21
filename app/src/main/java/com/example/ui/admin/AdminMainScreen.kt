@@ -40,6 +40,7 @@ enum class AdminRoute {
     SETTINGS,
     PAYMENT_SETTINGS,
     AUDIT_LOGS,
+    DISPATCH,
     UPI_ROTATION,
     UNIVERSAL_CODES,
     NOTIFICATIONS,
@@ -99,6 +100,9 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val upiAccounts by vm.upiAccounts.collectAsStateWithLifecycle()
     val upiAdminMeta by vm.upiAdminMeta.collectAsStateWithLifecycle()
     val universalCodes by vm.universalCodes.collectAsStateWithLifecycle()
+    val activeDispatchCode by vm.activeDispatchCode.collectAsStateWithLifecycle()
+    val dispatchBatches by vm.dispatchBatches.collectAsStateWithLifecycle()
+    val kitchenEntries by vm.kitchenEntries.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
 
@@ -253,7 +257,8 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onAddPayout = vm::addPartnerPayout,
                     onResolveRequest = vm::resolveFactoryRequest,
                     onBack = { currentRoute = AdminRoute.MORE },
-                    onApproveAddFactory = vm::approveFactoryAddRequest
+                    onApproveAddFactory = vm::approveFactoryAddRequest,
+                    onMatchExistingFactory = vm::matchFactoryRequestToExisting
                 )
                 AdminRoute.FACTORIES -> AdminFactoriesScreen(
                     factories = factories,
@@ -381,6 +386,27 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     logs = auditLogs,
                     onBack = { currentRoute = AdminRoute.MORE }
                 )
+                AdminRoute.DISPATCH -> AdminDispatchScreen(
+                    activeDispatchCode = activeDispatchCode,
+                    factories = factories,
+                    partners = partners,
+                    users = users,
+                    subscriptions = subscriptions,
+                    leaveRequests = leaveRequests,
+                    holidays = holidays,
+                    dispatchBatches = dispatchBatches,
+                    kitchenEntries = kitchenEntries,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onRotateCode = { vm.rotateDispatchCode() },
+                    onEnsureFreshCode = vm::ensureFreshDispatchCode,
+                    onSaveReadyQty = vm::saveFactoryReadyQty,
+                    onTransferFactory = vm::transferFactory,
+                    onToggleFactoryDisabled = vm::togglePartnerFactoryDisabled,
+                    onNotifyCustomers = vm::notifyCustomersForBatch,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
                 AdminRoute.UPI_ROTATION -> AdminUpiManagerScreen(
                     upiAccounts = upiAccounts,
                     adminMeta = upiAdminMeta,
@@ -449,6 +475,7 @@ private fun AdminMoreMenuScreen(
         ) {
             HairlineCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    DetailNavigationRow(Icons.Outlined.LocalShipping, "Dispatch & Bulk Batches", "Random code, live counts & drops", { onOpenRoute(AdminRoute.DISPATCH) })
                     DetailNavigationRow(Icons.Outlined.DeliveryDining, "Delivery Partners", if (pendingRequests > 0) "$pendingRequests factory req pending" else "Assignments, earnings & PIN", { onOpenRoute(AdminRoute.PARTNERS) })
                     DetailNavigationRow(Icons.Outlined.Factory, "Factories", "Create, edit & safe delete", { onOpenRoute(AdminRoute.FACTORIES) })
                     DetailNavigationRow(Icons.Outlined.RestaurantMenu, "Plans", "Tiffin plans & pricing", { onOpenRoute(AdminRoute.PLANS) })

@@ -388,6 +388,7 @@ data class DeliveryPartnerProfile(
     val assignedFactoryName: String = "",
     val assignedFactoryLocation: String = "",
     val assignedFactoryIds: List<String> = emptyList(),
+    val disabledFactoryIds: List<String> = emptyList(),
     val assignedRoutes: String = "",
     val morningTiming: String = "12:30 PM – 2:00 PM",
     val eveningTiming: String = "7:00 PM – 9:00 PM",
@@ -411,7 +412,9 @@ data class FactoryRequest(
     val address: String = "",
     val city: String = "Jaipur",
     val pinCode: String = "303007",
+    val contactPerson: String = "",
     val contactPhone: String = "",
+    val reason: String = "",
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
     val requestType: String = "Tiffin Quantity", // Add Factory, Tiffin Quantity, Insufficient Meal, Delivery Issue, Operational Issue
@@ -480,6 +483,8 @@ data class Factory(
     val longitude: Double = 0.0,
     val contactName: String = "",
     val contactPhone: String = "",
+    val collectionPoint: String = "Main Gate Collection Point",
+    val deliveryQrCode: String = "",
     val assignedPartnerIds: List<String> = emptyList(),
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Date? = null,
@@ -556,4 +561,79 @@ data class UniversalCode(
     val expiresAtMillis: Long = 0L,
     val note: String = "",
     @ServerTimestamp val createdAt: Date? = null
+)
+
+/** Admin-only active dispatch code document stored at dispatch_codes/active. */
+@Keep
+@IgnoreExtraProperties
+data class DispatchCodeRecord(
+    @DocumentId val id: String = "active",
+    val activeCode: String = "",
+    val active: Boolean = false,
+    val used: Boolean = false,
+    val expiresAtMillis: Long = 0L,
+    val createdBy: String = "",
+    val usedByPartnerId: String = "",
+    val usedByPartnerName: String = "",
+    val batchId: String = "",
+    val version: Int = 1,
+    @ServerTimestamp val createdAt: Date? = null,
+    @ServerTimestamp val usedAt: Date? = null
+)
+
+/** Per-factory item inside a Bulk Dispatch Batch. */
+@Keep
+@IgnoreExtraProperties
+data class DispatchBatchFactoryItem(
+    val factoryId: String = "",
+    val factoryName: String = "",
+    val collectionPoint: String = "Main Gate Collection Point",
+    val expectedQty: Int = 0,
+    val receivedQty: Int = 0,
+    val shortageQty: Int = 0,
+    val deliveredQty: Int = 0,
+    val missingQty: Int = 0,
+    val shortReason: String = "",
+    val deliveryStatus: String = "OUT_FOR_DELIVERY", // OUT_FOR_DELIVERY, DELIVERED
+    val verificationMethod: String = "", // QR, CODE
+    val deliveredAtMillis: Long = 0L
+)
+
+/** Batch-wise bulk dispatch document stored in dispatch_batches. */
+@Keep
+@IgnoreExtraProperties
+data class DispatchBatch(
+    @DocumentId val id: String = "",
+    val batchCode: String = "",
+    val partnerId: String = "",
+    val partnerName: String = "",
+    val dateString: String = "",
+    val session: String = "Morning", // Morning, Evening
+    val dispatchTimeMillis: Long = 0L,
+    val status: String = "OUT_FOR_DELIVERY", // OUT_FOR_DELIVERY, PARTIALLY_DELIVERED, DELIVERED
+    val factoryIds: List<String> = emptyList(),
+    val items: List<DispatchBatchFactoryItem> = emptyList(),
+    val totalExpected: Int = 0,
+    val totalReceived: Int = 0,
+    val totalShortage: Int = 0,
+    val totalDelivered: Int = 0,
+    val extraAllowed: Boolean = false,
+    val dispatchCodeMasked: String = "",
+    @ServerTimestamp val createdAt: Date? = null,
+    @ServerTimestamp val completedAt: Date? = null
+)
+
+/** Computed live per-factory daily tiffin summary (not stored separately in Firestore). */
+data class FactoryDailyStats(
+    val factoryId: String,
+    val factoryName: String,
+    val activeCustomers: Int,
+    val morningQty: Int,
+    val eveningQty: Int,
+    val holidayPausedCustomers: Int,
+    val totalRequiredTiffins: Int,
+    val readyTiffins: Int,
+    val dispatchedTiffins: Int,
+    val deliveredTiffins: Int,
+    val remainingTiffins: Int
 )

@@ -303,6 +303,7 @@ fun PartnerDashboardScreen(
             HairlineCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp)) {
                     DetailNavigationRow(Icons.Outlined.Factory, "My Assigned Factory", factoryLabel, { onOpenRoute(PartnerRoute.MY_FACTORY) })
+                    DetailNavigationRow(Icons.Outlined.LocalShipping, "Bulk Dispatch & Factory Drop", "Verify code, create batch & confirm drop", { onOpenRoute(PartnerRoute.DISPATCH) })
                     DetailNavigationRow(Icons.Outlined.WbSunny, "Morning Deliveries", "$morningPending pending today", { onOpenRoute(PartnerRoute.MORNING) })
                     DetailNavigationRow(Icons.Outlined.NightsStay, "Evening Deliveries", "$eveningPending pending today", { onOpenRoute(PartnerRoute.EVENING) })
                     DetailNavigationRow(Icons.Outlined.VerifiedUser, "Verify Delivery Code", "Atomic check & audit log", { onOpenRoute(PartnerRoute.VERIFY) })
@@ -340,17 +341,26 @@ fun PartnerDashboardScreen(
 @Composable
 fun PartnerFactoryScreen(
     partnerProfile: DeliveryPartnerProfile?,
+    factories: List<Factory> = emptyList(),
     orders: List<DeliveryOrder>,
+    onOpenDispatch: () -> Unit = {},
     onOpenRequests: () -> Unit,
     onBack: () -> Unit
 ) {
     val activeCustomers = remember(orders) { orders.map { it.customerId }.filter { it.isNotBlank() }.distinct().size }
+    val enabledIds = remember(partnerProfile) { com.example.util.DispatchUtils.enabledFactoryIds(partnerProfile) }
+    val disabledIds = remember(partnerProfile) {
+        partnerProfile?.disabledFactoryIds?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+    }
+    val assignedFactories = remember(factories, enabledIds) {
+        factories.filter { it.id in enabledIds }.sortedBy { it.name.lowercase() }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "My Assigned Factory", showBack = true, onBackClick = onBack)
+        RoleTopBar(title = "My Assigned Factories (${enabledIds.size})", showBack = true, onBackClick = onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -358,13 +368,66 @@ fun PartnerFactoryScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (partnerProfile == null || partnerProfile.assignedFactoryName.isBlank()) {
+            if (disabledIds.isNotEmpty()) {
+                HairlineCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = UrgentOrangeSoft,
+                    borderColor = UrgentOrange.copy(alpha = 0.4f)
+                ) {
+                    Text(
+                        text = "${disabledIds.size} factory temporarily disabled by Admin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UrgentOrange,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (assignedFactories.isEmpty() && (partnerProfile == null || partnerProfile.assignedFactoryName.isBlank())) {
                 CustomerEmptyState(
                     icon = Icons.Outlined.Factory,
                     title = "No factory assigned yet",
-                    subtitle = "Your assigned factory and routes will appear here once configured by Admin."
+                    subtitle = "Your assigned factories and routes will appear here once configured by Admin."
                 )
-            } else {
+            } else if (assignedFactories.isNotEmpty()) {
+                assignedFactories.forEach { fac ->
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(fac.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                StatusChip(if (fac.active) "Active" else "Paused")
+                            }
+                            Text(
+                                text = listOf(fac.address, fac.city, fac.pinCode).filter { it.isNotBlank() }.joinToString(", ")
+                                    .ifBlank { fac.location.ifBlank { "Address not configured" } },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text("Collection Point: ${fac.collectionPoint.ifBlank { "Main Gate Collection Point" }}", style = MaterialTheme.typography.bodySmall)
+                            if (fac.contactName.isNotBlank() || fac.contactPhone.isNotBlank()) {
+                                Text("Contact: ${listOf(fac.contactName, fac.contactPhone).filter { it.isNotBlank() }.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                if (partnerProfile != null) {
+                    HairlineCard(modifier = Modifier.fillMaxWidth(), containerColor = SubtleSurface) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Shift Timings & Routes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("Assigned Routes: ${partnerProfile.assignedRoutes.ifBlank { "Not specified" }}", style = MaterialTheme.typography.bodySmall)
+                            Text("Morning Shift: ${partnerProfile.morningTiming}", style = MaterialTheme.typography.bodySmall)
+                            Text("Evening Shift: ${partnerProfile.eveningTiming}", style = MaterialTheme.typography.bodySmall)
+                            Text("Assigned Customers (Orders): $activeCustomers", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else if (partnerProfile != null) {
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -385,6 +448,12 @@ fun PartnerFactoryScreen(
                 }
             }
             SolidEmeraldButton(
+                text = "Open Bulk Dispatch & Factory Drop",
+                icon = Icons.Outlined.LocalShipping,
+                onClick = onOpenDispatch,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedEmeraldPill(
                 text = "Submit Factory Request",
                 icon = Icons.Outlined.AddTask,
                 onClick = onOpenRequests,

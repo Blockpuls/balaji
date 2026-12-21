@@ -395,5 +395,66 @@ service cloud.firestore {
     match /expenses/{expId} {
       allow read, write: if isSuperAdmin();
     }
+
+    // Active Random Dispatch Code metadata — STRICTLY Super Admin only (Partners cannot peek or list).
+    match /dispatch_codes/{docId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Single-use random dispatch code slots keyed by unpredictable code.
+    // Partners can ONLY 'get' an exact guessed/provided code (NO list!) and mark used: false -> true once.
+    match /dispatch_code_slots/{code} {
+      allow get: if isSuperAdmin() || isActiveDeliveryPartner();
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        resource.data.get('used', true) == false &&
+        resource.data.get('active', false) == true &&
+        request.resource.data.used == true &&
+        request.resource.data.active == false &&
+        request.resource.data.usedByPartnerId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'used', 'active', 'usedByPartnerId', 'usedByPartnerName', 'usedAt', 'batchId'
+        ])
+      );
+      allow delete: if false;
+    }
+
+    // Bulk Dispatch Batches:
+    // - Admin: full read/write (no deletes)
+    // - Active Partner: create own batch (OUT_FOR_DELIVERY), read own, update delivery completion status
+    // - Customer: read batches belonging to their assigned factory for live status tracking
+    match /dispatch_batches/{batchId} {
+      allow read: if isSuperAdmin() || (
+        isActiveDeliveryPartner() && resource.data.partnerId == request.auth.uid
+      ) || (
+        isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('factoryId', '') != '' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('factoryId', '') in resource.data.get('factoryIds', [])
+      );
+      allow create: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        request.resource.data.partnerId == request.auth.uid &&
+        request.resource.data.status == 'OUT_FOR_DELIVERY' &&
+        request.resource.data.totalReceived is number &&
+        request.resource.data.totalReceived > 0 &&
+        request.resource.data.factoryIds is list &&
+        request.resource.data.factoryIds.size() > 0
+      );
+      allow update: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        resource.data.partnerId == request.auth.uid &&
+        resource.data.status != 'DELIVERED' &&
+        request.resource.data.partnerId == resource.data.partnerId &&
+        request.resource.data.factoryIds == resource.data.factoryIds &&
+        request.resource.data.totalReceived == resource.data.totalReceived &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'items', 'status', 'totalDelivered', 'completedAt'
+        ])
+      );
+      allow delete: if false;
+    }
   }
 }

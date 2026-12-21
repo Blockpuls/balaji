@@ -168,7 +168,7 @@ fun PartnerFactoryRequestsScreen(
     onDismissBanner: () -> Unit,
     onSubmit: (requestType: String, qty: Int, description: String) -> Unit,
     onBack: () -> Unit,
-    onSubmitAddFactory: (String, String, String, String, String, Double, Double) -> Unit = { _, _, _, _, _, _, _ -> }
+    onSubmitAddFactory: (String, String, String, String, String, Double, Double, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> }
 ) {
     val types = listOf("Tiffin Quantity", "Insufficient Meal", "Delivery Issue", "Operational Issue")
     var selectedType by remember { mutableStateOf(types.first()) }

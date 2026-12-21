@@ -421,7 +421,9 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         contactPhone: String,
         latitude: Double,
         longitude: Double,
-        existingFactories: List<Factory>
+        existingFactories: List<Factory>,
+        contactPerson: String = "",
+        reason: String = ""
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
         val cleanName = factoryName.trim()
@@ -451,12 +453,14 @@ class CustomerRepository(private val db: FirebaseFirestore) {
             "address" to cleanAddr,
             "city" to city.trim().ifBlank { "Jaipur" },
             "pinCode" to pinCode.trim().ifBlank { "303007" },
+            "contactPerson" to contactPerson.trim(),
             "contactPhone" to contactPhone.trim(),
+            "reason" to reason.trim(),
             "latitude" to latitude,
             "longitude" to longitude,
             "requestType" to "Add Factory",
             "requestedQty" to 0,
-            "description" to "Factory add request: $cleanName, $cleanAddr",
+            "description" to (reason.trim().ifBlank { "Factory add request: $cleanName, $cleanAddr" }),
             "status" to "Pending",
             "adminResponse" to "",
             "rejectionReason" to "",
@@ -466,6 +470,13 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         db.collection("factory_requests").add(payload).await()
         Unit
     }.onFailure { if (it is CancellationException) throw it }
+
+    fun observeFactoryDispatchBatches(factoryId: String): Flow<List<DispatchBatch>> {
+        if (factoryId.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return observeQuery("dispatch_batches_customer") { firestore ->
+            firestore.collection("dispatch_batches").whereArrayContains("factoryIds", factoryId)
+        }
+    }
 
     suspend fun submitPaymentRequestExtended(
         uid: String,

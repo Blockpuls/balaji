@@ -35,6 +35,7 @@ import com.example.ui.customer.StatusChip
 import com.example.ui.theme.*
 import com.example.util.PlanPhotoImage
 import com.example.util.PlanPhotoLibrary
+import com.example.util.TimeAndUpiUtils
 
 @Composable
 fun AdminPlansScreen(
@@ -55,12 +56,6 @@ fun AdminPlansScreen(
         var days by remember { mutableStateOf(p.durationDays.toString()) }
         var meals by remember { mutableStateOf(if (p.totalMeals > 0) p.totalMeals.toString() else "") }
         var shift by remember { mutableStateOf(p.shift) }
-        var custReward by remember { mutableStateOf(if (p.customerReferralReward > 0) p.customerReferralReward.toInt().toString() else "0") }
-        var partnerReward by remember { mutableStateOf(if (p.partnerReferralReward > 0) p.partnerReferralReward.toInt().toString() else "0") }
-        var mCustReward by remember { mutableStateOf(if (p.morningCustomerReward > 0) p.morningCustomerReward.toInt().toString() else "0") }
-        var eCustReward by remember { mutableStateOf(if (p.eveningCustomerReward > 0) p.eveningCustomerReward.toInt().toString() else "0") }
-        var mPartnerReward by remember { mutableStateOf(if (p.morningPartnerReward > 0) p.morningPartnerReward.toInt().toString() else "0") }
-        var ePartnerReward by remember { mutableStateOf(if (p.eveningPartnerReward > 0) p.eveningPartnerReward.toInt().toString() else "0") }
         var holidayRules by remember { mutableStateOf(p.holidayRules) }
         var active by remember { mutableStateOf(p.active) }
         var selectedPhotoValue by remember { mutableStateOf(p.photoUrl) }
@@ -155,33 +150,35 @@ fun AdminPlansScreen(
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Plan Name") }, singleLine = true)
                     OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") })
                     OutlinedTextField(value = mealDetails, onValueChange = { mealDetails = it }, label = { Text("Meal Details") })
-                    OutlinedTextField(value = price, onValueChange = { price = it }, label = { Text("Price (₹)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(value = days, onValueChange = { days = it }, label = { Text("Duration Days") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(value = meals, onValueChange = { meals = it }, label = { Text("Total Meals (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    OutlinedTextField(
+                        value = price,
+                        onValueChange = { price = it },
+                        label = { Text("30 Days Base Price (₹)") },
+                        supportingText = { Text("Day-wise booking price = (30d Price ÷ 30) × Selected Days") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("plan_base_price_input")
+                    )
+                    OutlinedTextField(
+                        value = days,
+                        onValueChange = { days = it },
+                        label = { Text("Base Duration Days (30 recommended)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(value = meals, onValueChange = { meals = it }, label = { Text("Total Meals (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Morning", "Evening", "Both").forEach { s ->
                             FilterChip(selected = shift == s, onClick = { shift = s }, label = { Text(s) })
                         }
                     }
-                    Text("Referral Rewards (₹ per Approved Purchase/Renewal)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = custReward, onValueChange = { custReward = it }, label = { Text("Cust (Both)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = partnerReward, onValueChange = { partnerReward = it }, label = { Text("Partner (Both)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = mCustReward, onValueChange = { mCustReward = it }, label = { Text("Cust AM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = eCustReward, onValueChange = { eCustReward = it }, label = { Text("Cust PM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = mPartnerReward, onValueChange = { mPartnerReward = it }, label = { Text("Part AM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = ePartnerReward, onValueChange = { ePartnerReward = it }, label = { Text("Part PM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = holidayRules, onValueChange = { holidayRules = it }, label = { Text("Holiday / Pause Rules") })
+                    OutlinedTextField(value = holidayRules, onValueChange = { holidayRules = it }, label = { Text("Holiday / Pause Rules") }, modifier = Modifier.fillMaxWidth())
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Active in Customer App")
                         Switch(checked = active, onCheckedChange = { active = it })
                     }
-                    Text("Note: Editing a plan preserves existing paid subscription snapshots.", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                    Text("Referral commissions are managed centrally in Referral Management. Editing a plan preserves existing paid subscription snapshots.", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
                 }
             },
             confirmButton = {
@@ -197,12 +194,6 @@ fun AdminPlansScreen(
                             durationDays = days.toIntOrNull() ?: 30,
                             totalMeals = meals.toIntOrNull() ?: 0,
                             shift = shift,
-                            customerReferralReward = custReward.toDoubleOrNull() ?: 0.0,
-                            partnerReferralReward = partnerReward.toDoubleOrNull() ?: 0.0,
-                            morningCustomerReward = mCustReward.toDoubleOrNull() ?: 0.0,
-                            eveningCustomerReward = eCustReward.toDoubleOrNull() ?: 0.0,
-                            morningPartnerReward = mPartnerReward.toDoubleOrNull() ?: 0.0,
-                            eveningPartnerReward = ePartnerReward.toDoubleOrNull() ?: 0.0,
                             holidayRules = holidayRules, active = active
                         )
                     )
@@ -249,7 +240,12 @@ fun AdminPlansScreen(
                                         Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                         StatusChip(if (p.active) "Active" else "Inactive")
                                     }
-                                    Text("₹${"%.0f".format(p.price)} · ${p.durationDays} days · ${p.shift} shift · $count active subs", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${TimeAndUpiUtils.formatInr(p.price)} / ${p.durationDays}d · ${p.shift} shift · $count active subs",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmeraldDarkText,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                             if (p.mealDetails.isNotBlank()) Text(p.mealDetails, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -375,7 +371,8 @@ fun AdminPaymentsScreen(
     onReject: (PaymentRecord, String) -> Unit,
     onRefund: (PaymentRecord, String) -> Unit,
     onAddManual: (String, Double, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    plans: List<SubscriptionPlan> = emptyList()
 ) {
     val context = LocalContext.current
     var filterTab by remember { mutableStateOf(0) }
@@ -483,13 +480,33 @@ fun AdminPaymentsScreen(
                         ?: userObj?.email?.ifBlank { p.userId.take(12) }
                         ?: p.userId.take(12)
                     val paymentDate = CustomerRepository.formatShortDate(p.createdAt)
+                    val matchedPlan = plans.firstOrNull { it.id == p.planId }
+                        ?: plans.firstOrNull { it.name.equals(p.planName, ignoreCase = true) }
+                    val bookingDays = if (p.selectedDurationDays > 0) p.selectedDurationDays else p.durationDays.coerceAtLeast(1)
+                    val mealQty = p.mealQuantity.coerceAtLeast(1)
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(customerLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                 StatusChip(p.status)
                             }
-                            Text("₹${"%.2f".format(p.amount)} · ${p.planName} · UTR: ${p.utr}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Final Booking: ${TimeAndUpiUtils.formatInr(p.amount)} ($bookingDays day${if (bookingDays == 1) "" else "s"} · Qty $mealQty · ${p.shift})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepForest
+                            )
+                            Text(
+                                buildString {
+                                    append("Plan: ${p.planName}")
+                                    if (matchedPlan != null && matchedPlan.price > 0) {
+                                        append(" · 30d Base: ${TimeAndUpiUtils.formatInr(matchedPlan.price)}")
+                                    }
+                                    append(" · UTR: ${p.utr}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
                             Text("Date: $paymentDate · Method: ${p.paymentMethod.ifBlank { "UPI" }}" + if (p.receiptNumber.isNotBlank()) " · Receipt: ${p.receiptNumber}" else "", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
                             if (p.rejectionReason.isNotBlank()) Text("Reason: ${p.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = ErrorRed)
                             if (p.proofNote.isNotBlank()) Text("Note: ${p.proofNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

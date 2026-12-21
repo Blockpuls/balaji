@@ -26,6 +26,7 @@ import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.util.PlanPhotoImage
+import com.example.util.TimeAndUpiUtils
 import kotlin.math.abs
 
 @Composable
@@ -148,6 +149,8 @@ fun DeliveryQrCodeView(code: String, modifier: Modifier = Modifier) {
 fun CustomerSubscriptionsScreen(
     plans: List<SubscriptionPlan>,
     subscriptions: List<CustomerSubscription>,
+    approvedReviews: List<FoodReview> = emptyList(),
+    onOpenReviews: () -> Unit = {},
     onBack: () -> Unit,
     onSelectPlanToPay: (SubscriptionPlan) -> Unit
 ) {
@@ -163,12 +166,19 @@ fun CustomerSubscriptionsScreen(
         it.status.equals(statusFilter, ignoreCase = true)
     }
 
+    val visibleReviews = remember(approvedReviews) {
+        approvedReviews.filter { !it.hidden && !it.removed }
+    }
+    val avgRating = remember(visibleReviews) {
+        if (visibleReviews.isEmpty()) 0.0 else visibleReviews.map { it.rating }.average()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "My Subscriptions", showBack = true, onBackClick = onBack)
+        RoleTopBar(title = "Tiffin Plans", showBack = true, onBackClick = onBack)
         UnderlinedTabStrip(
             tabs = listOf("Plans", "Active", "Pending", "Expired", "Rejected"),
             selectedIndex = tabIndex,
@@ -179,29 +189,53 @@ fun CustomerSubscriptionsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (tabIndex == 0) {
-                ForestPromoBanner(
-                    title = "Admin-Verified Subscriptions Only",
-                    actionText = "Select an active plan to submit payment proof",
-                    onActionClick = {}
-                )
                 if (plans.isEmpty()) {
                     CustomerEmptyState(
                         Icons.Outlined.RestaurantMenu,
                         "No published plans yet",
-                        "Plans enabled by Admin in Firestore (tiffin_plans) will appear here automatically."
+                        "Plans enabled by Admin will appear here automatically."
                     )
                 } else {
                     plans.forEach { plan ->
-                        HairlineCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(14.dp)) {
+                        val shiftsPerDay = when {
+                            plan.morningAvailable && plan.eveningAvailable && plan.shift.equals("Both", true) -> 2
+                            else -> 1
+                        }
+                        val deliveries30 = 30 * shiftsPerDay
+                        val perDayPrice = TimeAndUpiUtils.calculateMonthlyDayWisePrice(plan.price, 1)
+                        val shiftLabel = when {
+                            plan.shift.equals("Morning", true) -> "Morning Only"
+                            plan.shift.equals("Evening", true) -> "Evening Only"
+                            else -> "Morning / Evening / Both"
+                        }
+                        val mealBullets = remember(plan.mealDetails, plan.description) {
+                            val raw = listOf(plan.mealDetails, plan.description)
+                                .joinToString("\n")
+                            raw.split("\n", ",", "•", "+")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                                .take(6)
+                        }
+
+                        // Reference Image Card Design (1005914446 & 1005914447)
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                // Large full-width hero food photo with bottom-left review pill
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .height(220.dp)
+                                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                                         .background(EmeraldSoft),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -210,58 +244,168 @@ fun CustomerSubscriptionsScreen(
                                         contentDescription = plan.name,
                                         showPlaceholderLabel = true
                                     )
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(12.dp)
+                                            .clickable { onOpenReviews() }
                                     ) {
-                                        VegBadge()
-                                        Text(
-                                            text = plan.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Star,
+                                                contentDescription = null,
+                                                tint = Color(0xFFD99B00),
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (visibleReviews.isNotEmpty())
+                                                    "${"%.1f".format(avgRating)} (${visibleReviews.size} reviews)"
+                                                else "Pure Veg · Fresh",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
                                     if (plan.badge.isNotBlank()) {
-                                        SoftTag(plan.badge, TagMintBg, TagMintFg)
+                                        Surface(
+                                            color = EmeraldPrimary,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(12.dp)
+                                        ) {
+                                            Text(
+                                                text = plan.badge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                if (plan.description.isNotBlank()) {
-                                    Text(plan.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (plan.mealDetails.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(plan.mealDetails, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "${plan.durationDays} days · ${plan.shift} shift · ${plan.morningTiming}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = InkTertiary
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    // Plan Name & 30-Day Price Row
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            VegBadge()
+                                            Text(
+                                                text = plan.name,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = TimeAndUpiUtils.formatInr(plan.price),
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = DeepForest
+                                            )
+                                            Text(
+                                                text = "30 Days",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldDarkText
+                                            )
+                                        }
+                                    }
+
+                                    // Subtitle: Days · Deliveries · Daily Rate · Shift
                                     Text(
-                                        text = "₹${plan.price.toInt()}",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
+                                        text = "30 Days · $deliveries30 Deliveries · $shiftLabel · ${TimeAndUpiUtils.formatInr(perDayPrice)}/day",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                                    // Checkmark Meal Details List
+                                    if (mealBullets.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            mealBullets.forEach { item ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = EmeraldPrimary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = item,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    // Reviews & Photos Button (warm tinted pill matching Reference Image)
+                                    Surface(
+                                        color = Color(0xFFF6EED9),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFD5BF83)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenReviews() }
+                                            .testTag("plan_reviews_${plan.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Star,
+                                                contentDescription = null,
+                                                tint = Color(0xFFC58B00),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Reviews & Photos",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF5D4600)
+                                            )
+                                        }
+                                    }
+
+                                    // Primary Solid Green Choose Button
                                     SolidEmeraldButton(
-                                        text = "Select & Pay",
-                                        height = 42.dp,
+                                        text = "Choose (${TimeAndUpiUtils.formatInr(plan.price)} / 30d)",
+                                        height = 50.dp,
                                         onClick = { onSelectPlanToPay(plan) },
-                                        modifier = Modifier.testTag("select_plan_${plan.id}")
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("select_plan_${plan.id}")
                                     )
                                 }
                             }

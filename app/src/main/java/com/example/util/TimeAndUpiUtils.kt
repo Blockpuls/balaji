@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.example.data.UpiAccount
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -184,6 +187,38 @@ object TimeAndUpiUtils {
         return r * c
     }
 
+    const val DEFAULT_UPI_ID: String = "paytmqr5ga4pv@ptys"
+    const val DEFAULT_MERCHANT_NAME: String = "Balaji Tiffin"
+
+    /**
+     * Exact day-wise pricing formula:
+     * Final Price = (30 Days Plan Price ÷ 30) × Selected Days (rounded HALF_UP to 2 decimals)
+     */
+    fun calculateMonthlyDayWisePrice(
+        monthlyPrice: Double,
+        selectedDays: Int,
+        mealQuantity: Int = 1
+    ): Double {
+        if (monthlyPrice <= 0.0 || selectedDays <= 0) return 0.0
+        val base = BigDecimal.valueOf(monthlyPrice)
+        val perDay = base.divide(BigDecimal.valueOf(30), 10, RoundingMode.HALF_UP)
+        val total = perDay
+            .multiply(BigDecimal.valueOf(selectedDays.toLong()))
+            .multiply(BigDecimal.valueOf(mealQuantity.coerceAtLeast(1).toLong()))
+            .setScale(2, RoundingMode.HALF_UP)
+        return total.toDouble()
+    }
+
+    /** Formats INR cleanly: whole integers as ₹4,000 and fractional as ₹933.33 */
+    fun formatInr(amount: Double): String {
+        val rounded = BigDecimal.valueOf(amount.coerceAtLeast(0.0)).setScale(2, RoundingMode.HALF_UP)
+        val nf = NumberFormat.getNumberInstance(Locale("en", "IN"))
+        val isWhole = rounded.stripTrailingZeros().scale() <= 0
+        nf.minimumFractionDigits = if (isWhole) 0 else 2
+        nf.maximumFractionDigits = if (isWhole) 0 else 2
+        return "₹${nf.format(rounded)}"
+    }
+
     fun calculatePlanPayable(
         baseDailyOrPerShiftPrice: Double,
         durationDays: Int,
@@ -196,8 +231,16 @@ object TimeAndUpiUtils {
         val shiftsPerDay = if (shift.equals("Both", ignoreCase = true)) 2 else 1
         val totalMeals = days * shiftsPerDay * qty
         val safeBaseDuration = baseDurationDays.coerceAtLeast(1)
-        val perDayRate = baseDailyOrPerShiftPrice / safeBaseDuration
-        val total = kotlin.math.round(perDayRate * days * shiftsPerDay * qty)
+        val total = if (safeBaseDuration == 30) {
+            calculateMonthlyDayWisePrice(baseDailyOrPerShiftPrice, days, qty)
+        } else {
+            BigDecimal.valueOf(baseDailyOrPerShiftPrice)
+                .divide(BigDecimal.valueOf(safeBaseDuration.toLong()), 10, RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(days.toLong()))
+                .multiply(BigDecimal.valueOf(qty.toLong()))
+                .setScale(2, RoundingMode.HALF_UP)
+                .toDouble()
+        }
         return totalMeals to total
     }
 

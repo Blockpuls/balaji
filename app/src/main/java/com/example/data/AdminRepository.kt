@@ -97,14 +97,42 @@ class AdminRepository(private val db: FirebaseFirestore) {
         awaitClose { reg.remove() }
     }
 
+    fun observeReferralSettings(): Flow<ReferralSettings> = callbackFlow {
+        val reg = db.collection("business_settings").document("referral_config")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(ReferralSettings())
+                    return@addSnapshotListener
+                }
+                val parsed = snap?.let { doc ->
+                    val legacy = (doc.get("commissionPerRenewal") as? Number)?.toDouble() ?: 200.0
+                    ReferralSettings(
+                        id = doc.id,
+                        enabled = doc.getBoolean("enabled") ?: true,
+                        rate30Days = (doc.get("rate30Days") as? Number)?.toDouble() ?: legacy,
+                        rate15Days = (doc.get("rate15Days") as? Number)?.toDouble() ?: 100.0,
+                        rate7Days = (doc.get("rate7Days") as? Number)?.toDouble() ?: 30.0,
+                        rate3Days = (doc.get("rate3Days") as? Number)?.toDouble() ?: 24.0,
+                        rate1Day = (doc.get("rate1Day") as? Number)?.toDouble() ?: 8.0,
+                        commissionPerRenewal = legacy,
+                        partnerCommissionPerRenewal = (doc.get("partnerCommissionPerRenewal") as? Number)?.toDouble() ?: legacy
+                    )
+                } ?: ReferralSettings()
+                trySend(parsed)
+            }
+        awaitClose { reg.remove() }
+    }
+
     fun observeReferralRate(): Flow<Double> = callbackFlow {
         val reg = db.collection("business_settings").document("referral_config")
             .addSnapshotListener { snap, error ->
                 if (error != null) {
-                    trySend(8.0)
+                    trySend(200.0)
                     return@addSnapshotListener
                 }
-                val rate = (snap?.get("commissionPerRenewal") as? Number)?.toDouble() ?: 8.0
+                val rate = (snap?.get("rate30Days") as? Number)?.toDouble()
+                    ?: (snap?.get("commissionPerRenewal") as? Number)?.toDouble()
+                    ?: 200.0
                 trySend(rate)
             }
         awaitClose { reg.remove() }
@@ -535,7 +563,27 @@ class AdminRepository(private val db: FirebaseFirestore) {
         val endDate = addDaysToToday(duration)
         val today = todayDateString()
 
-        // Lookup buyer & referrer BEFORE transaction (Firestore queries cannot run inside transactions)
+        // Prevent reusing the SAME UTR across different customers or duplicate approvals
+        val cleanUtr = payment.utr.trim()
+        if (cleanUtr.isNotBlank()) {
+            val dupApproved = db.collection("payments")
+                .whereEqualTo("utr", cleanUtr)
+                .whereEqualTo("status", "Approved")
+                .get()
+                .await()
+            val reusedElsewhere = dupApproved.documents.any { it.id != payment.id }
+            require(!reusedElsewhere) { "Duplicate UTR detected! UTR $cleanUtr has already been approved on another payment." }
+        }
+
+        // Count prior subscriptions for accurate renewal tracking
+        val priorSubsCount = db.collection("subscriptions")
+            .whereEqualTo("userId", payment.userId)
+            .get()
+            .await()
+            .size()
+        val nextRenewalCount = priorSubsCount + 1
+
+        // Lookup buyer & permanent original referrer BEFORE transaction
         val buyerSnap = db.collection("users").document(payment.userId).get().await()
         val buyerName = buyerSnap.getString("displayName").orEmpty().ifBlank { "Customer" }
         val referredByCode = buyerSnap.getString("referredBy").orEmpty().trim().uppercase()
@@ -555,21 +603,25 @@ class AdminRepository(private val db: FirebaseFirestore) {
             }
         }
 
+        val appCfgSnap = db.collection("business_settings").document("app_config").get().await()
+        val appReferralsEnabled = appCfgSnap.getBoolean("referralsEnabled") ?: true
+
         val refConfigSnap = db.collection("business_settings").document("referral_config").get().await()
-        val fallbackRate = if (referrerRole == "delivery_partner") {
-            (refConfigSnap.get("partnerCommissionPerRenewal") as? Number)?.toDouble()
-                ?: (refConfigSnap.get("commissionPerRenewal") as? Number)?.toDouble() ?: 10.0
-        } else {
-            (refConfigSnap.get("commissionPerRenewal") as? Number)?.toDouble() ?: 8.0
-        }
-        val referralRewardAmount = if (referrerUid.isNotBlank() && matchingPlan != null) {
-            com.example.util.TimeAndUpiUtils.resolvePlanReferralReward(
-                plan = matchingPlan,
-                referrerRole = referrerRole,
-                shift = shift,
-                fallbackRate = fallbackRate
-            )
-        } else if (referrerUid.isNotBlank()) fallbackRate else 0.0
+        val refConfigEnabled = refConfigSnap.getBoolean("enabled") ?: true
+        val refSettings = ReferralSettings(
+            enabled = refConfigEnabled,
+            rate30Days = (refConfigSnap.get("rate30Days") as? Number)?.toDouble()
+                ?: (refConfigSnap.get("commissionPerRenewal") as? Number)?.toDouble() ?: 200.0,
+            rate15Days = (refConfigSnap.get("rate15Days") as? Number)?.toDouble() ?: 100.0,
+            rate7Days = (refConfigSnap.get("rate7Days") as? Number)?.toDouble() ?: 30.0,
+            rate3Days = (refConfigSnap.get("rate3Days") as? Number)?.toDouble() ?: 24.0,
+            rate1Day = (refConfigSnap.get("rate1Day") as? Number)?.toDouble() ?: 8.0
+        )
+
+        // Lifetime duration-based commission on EVERY approved purchase & renewal
+        val referralRewardAmount = if (referrerUid.isNotBlank() && appReferralsEnabled && refSettings.enabled) {
+            refSettings.rateForDuration(duration)
+        } else 0.0
 
         val refLedgerDocId = "referral_reward_${payment.id}"
         val refLedgerRef = db.collection("referrals").document(refLedgerDocId)
@@ -604,7 +656,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "consumedMeals" to 0,
                     "totalMeals" to meals,
                     "balanceAmount" to payment.amount,
-                    "renewalCount" to 1,
+                    "renewalCount" to nextRenewalCount,
                     "status" to "Active",
                     "purchaseDateString" to today,
                     "endDateString" to endDate,
@@ -628,7 +680,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
                 )
             )
 
-            // Deduped purchase-based recurring referral reward (separate from walletBalance)
+            // Deduped lifetime referral reward (one per payment, immutable snapshot)
             if (referrerUid.isNotBlank() && referralRewardAmount > 0.0 && existingRefDoc != null && !existingRefDoc.exists() && referrerUserRef != null && referrerUserSnap != null) {
                 val prevEarnings = (referrerUserSnap.get("referralEarnings") as? Number)?.toDouble() ?: 0.0
                 tx.update(referrerUserRef, "referralEarnings", prevEarnings + referralRewardAmount)
@@ -644,11 +696,11 @@ class AdminRepository(private val db: FirebaseFirestore) {
                         "planName" to (matchingPlan?.name ?: payment.planName),
                         "shift" to shift,
                         "durationDays" to duration,
-                        "renewalCount" to 1,
+                        "renewalCount" to nextRenewalCount,
                         "commissionEarned" to referralRewardAmount,
                         "entryType" to "CREDIT",
-                        "reason" to "Approved purchase/renewal ($receipt)",
-                        "status" to "Credited",
+                        "reason" to "Approved ${if (nextRenewalCount > 1) "renewal #$nextRenewalCount" else "first booking"} · ${duration}d ($receipt)",
+                        "status" to "Approved",
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -656,13 +708,13 @@ class AdminRepository(private val db: FirebaseFirestore) {
 
             tx.set(
                 auditRef,
-                auditMap(admin, "PAYMENT_APPROVED", "payments", payment.id, "Pending", "Approved (sub=${subRef.id}, receipt=$receipt, refReward=₹$referralRewardAmount)", "UTR ${payment.utr}", payment.utr)
+                auditMap(admin, "PAYMENT_APPROVED", "payments", payment.id, "Pending", "Approved (sub=${subRef.id}, receipt=$receipt, renewal=#$nextRenewalCount, refReward=₹$referralRewardAmount)", "UTR ${payment.utr}", payment.utr)
             )
         }.await()
 
-        sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.0f".format(payment.amount)} verified. ${payment.planName} ($duration days, $shift) active till $endDate.", "payment")
+        sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.2f".format(payment.amount)} verified. ${payment.planName} ($duration days, $shift) active till $endDate.", "payment")
         if (referrerUid.isNotBlank() && referralRewardAmount > 0.0) {
-            sendNotification(referrerUid, "Referral Reward Credited!", "₹${"%.0f".format(referralRewardAmount)} earned from $buyerName's approved ${payment.planName} purchase.", "referral")
+            sendNotification(referrerUid, "Lifetime Referral Reward!", "₹${"%.0f".format(referralRewardAmount)} earned from $buyerName's ${duration}d ${payment.planName} (${if (nextRenewalCount > 1) "renewal #$nextRenewalCount" else "first booking"}).", "referral")
         }
     }.onFailure { if (it is CancellationException) throw it }
 
@@ -916,8 +968,67 @@ class AdminRepository(private val db: FirebaseFirestore) {
 
     suspend fun updateReferralStatus(refRecord: ReferralRecord, newStatus: String): Result<Unit> = runCatching {
         val admin = requireSuperAdmin()
-        db.collection("referrals").document(refRecord.id).update("status", newStatus).await()
+        val updates = hashMapOf<String, Any>("status" to newStatus)
+        if (newStatus.equals("Paid", ignoreCase = true)) {
+            updates["paidAt"] = FieldValue.serverTimestamp()
+        }
+        db.collection("referrals").document(refRecord.id).update(updates).await()
         writeAudit(admin, "REFERRAL_$newStatus", "referrals", refRecord.id, refRecord.status, newStatus)
+        if (newStatus.equals("Paid", ignoreCase = true)) {
+            sendNotification(refRecord.referrerId, "Referral Payout Sent", "₹${"%.0f".format(refRecord.commissionEarned)} referral commission marked as Paid.", "referral")
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun saveReferralSettings(settings: ReferralSettings): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(settings.rate30Days >= 0 && settings.rate15Days >= 0 && settings.rate7Days >= 0 && settings.rate3Days >= 0 && settings.rate1Day >= 0) {
+            "Commission rates cannot be negative."
+        }
+        db.collection("business_settings").document("referral_config").set(
+            hashMapOf(
+                "enabled" to settings.enabled,
+                "rate30Days" to settings.rate30Days,
+                "rate15Days" to settings.rate15Days,
+                "rate7Days" to settings.rate7Days,
+                "rate3Days" to settings.rate3Days,
+                "rate1Day" to settings.rate1Day,
+                "commissionPerRenewal" to settings.rate30Days,
+                "partnerCommissionPerRenewal" to settings.rate30Days
+            )
+        ).await()
+        db.collection("business_settings").document("app_config").set(
+            hashMapOf("referralsEnabled" to settings.enabled),
+            com.google.firebase.firestore.SetOptions.merge()
+        ).await()
+        writeAudit(
+            admin, "REFERRAL_SETTINGS_UPDATED", "business_settings", "referral_config", "",
+            "enabled=${settings.enabled}, 30d=${settings.rate30Days}, 15d=${settings.rate15Days}, 7d=${settings.rate7Days}, 3d=${settings.rate3Days}, 1d=${settings.rate1Day}"
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun savePaymentSettings(
+        upiId: String,
+        accountName: String,
+        defaultQrUrl: String,
+        paymentInstructions: String
+    ): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val cleanUpi = upiId.trim()
+        val cleanName = accountName.trim().ifBlank { "Balaji Tiffin" }
+        val cleanQr = defaultQrUrl.trim().takeIf {
+            it.isBlank() || it.startsWith("https://", true) || it.startsWith("http://", true)
+        } ?: throw IllegalArgumentException("QR URL must start with https:// (or leave blank for built-in default QR).")
+        require(cleanUpi.contains("@") && cleanUpi.length >= 5) { "Enter a valid UPI ID (e.g. name@bank)." }
+        db.collection("business_settings").document("app_config").set(
+            hashMapOf(
+                "upiId" to cleanUpi,
+                "upiAccountName" to cleanName,
+                "defaultQrUrl" to cleanQr,
+                "paymentInstructions" to paymentInstructions.trim()
+            ),
+            com.google.firebase.firestore.SetOptions.merge()
+        ).await()
+        writeAudit(admin, "PAYMENT_SETTINGS_UPDATED", "business_settings", "app_config", "", "upi=$cleanUpi, name=$cleanName, qr=${cleanQr.ifBlank { "default" }}")
     }.onFailure { if (it is CancellationException) throw it }
 
     // --- REVIEWS & SUPPORT ---
@@ -1107,6 +1218,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
                 "supportEmail" to config.supportEmail.trim(),
                 "upiId" to config.upiId.trim(),
                 "upiAccountName" to config.upiAccountName.trim(),
+                "defaultQrUrl" to config.defaultQrUrl.trim(),
                 "paymentInstructions" to config.paymentInstructions.trim(),
                 "holidayRules" to config.holidayRules.trim(),
                 "subscriptionRules" to config.subscriptionRules.trim(),
@@ -1118,14 +1230,12 @@ class AdminRepository(private val db: FirebaseFirestore) {
                 "holidaysEnabled" to config.holidaysEnabled,
                 "reviewsEnabled" to config.reviewsEnabled,
                 "notificationsEnabled" to config.notificationsEnabled
-            )
-        ).await()
-        db.collection("business_settings").document("referral_config").set(
-            hashMapOf("commissionPerRenewal" to referralRate)
+            ),
+            com.google.firebase.firestore.SetOptions.merge()
         ).await()
         writeAudit(
             admin, "SETTINGS_UPDATED", "business_settings", "app_config", "",
-            "upi=${config.upiId}, refRate=$referralRate, flags=[hol=${config.holidaysEnabled},ref=${config.referralsEnabled},wal=${config.walletEnabled},rev=${config.reviewsEnabled}]"
+            "upi=${config.upiId}, flags=[hol=${config.holidaysEnabled},ref=${config.referralsEnabled},wal=${config.walletEnabled},rev=${config.reviewsEnabled}]"
         )
     }.onFailure { if (it is CancellationException) throw it }
 

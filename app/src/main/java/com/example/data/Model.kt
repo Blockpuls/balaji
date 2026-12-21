@@ -295,8 +295,9 @@ data class CustomerFeatureConfig(
     val contactPhone: String = "",
     val whatsappNumber: String = "",
     val supportEmail: String = "",
-    val upiId: String = "",
+    val upiId: String = "paytmqr5ga4pv@ptys",
     val upiAccountName: String = "Balaji Tiffin",
+    val defaultQrUrl: String = "", // HTTPS URL set by Admin; blank uses built-in default QR or dynamic UPI QR
     val paymentInstructions: String = "",
     val holidayRules: String = "",
     val subscriptionRules: String = "",
@@ -347,17 +348,33 @@ data class ReferralRecord(
     val commissionEarned: Double = 8.0,
     val entryType: String = "CREDIT", // CREDIT, REVERSAL
     val reason: String = "",
-    val status: String = "Credited", // Credited, Reversed
-    @ServerTimestamp val createdAt: Date? = null
+    val status: String = "Approved", // Pending, Approved, Credited, Paid, Reversed, Rejected
+    @ServerTimestamp val createdAt: Date? = null,
+    val paidAt: Date? = null
 )
 
 @Keep
 @IgnoreExtraProperties
 data class ReferralSettings(
-    @DocumentId val id: String = "config",
-    val commissionPerRenewal: Double = 8.0,
-    val partnerCommissionPerRenewal: Double = 10.0
-)
+    @DocumentId val id: String = "referral_config",
+    val enabled: Boolean = true,
+    val rate30Days: Double = 200.0,
+    val rate15Days: Double = 100.0,
+    val rate7Days: Double = 30.0,
+    val rate3Days: Double = 24.0,
+    val rate1Day: Double = 8.0,
+    val commissionPerRenewal: Double = 200.0,
+    val partnerCommissionPerRenewal: Double = 200.0
+) {
+    fun rateForDuration(durationDays: Int): Double = when {
+        durationDays >= 30 -> rate30Days
+        durationDays >= 15 -> rate15Days
+        durationDays >= 7 -> rate7Days
+        durationDays >= 3 -> rate3Days
+        durationDays >= 1 -> rate1Day
+        else -> 0.0
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

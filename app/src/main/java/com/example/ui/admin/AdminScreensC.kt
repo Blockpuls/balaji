@@ -1,7 +1,9 @@
 package com.example.ui.admin
 
 import android.content.Intent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,17 +16,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.customer.ActionBanner
 import com.example.ui.customer.CustomerEmptyState
 import com.example.ui.customer.CustomerFeedbackBanner
+import com.example.ui.customer.DeliveryQrCodeView
 import com.example.ui.customer.StatusChip
 import com.example.ui.theme.*
+import com.example.util.TimeAndUpiUtils
 import java.util.Calendar
 
 @Composable
@@ -231,10 +242,64 @@ fun AdminReferralsWalletScreen(
     onDismissBanner: () -> Unit,
     onUpdateReferral: (ReferralRecord, String) -> Unit,
     onAdjustWallet: (String, String, Double, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    referralSettings: ReferralSettings = ReferralSettings(),
+    onSaveReferralSettings: (ReferralSettings) -> Unit = {}
 ) {
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(0) } // 0 Settings & Referrals, 1 Wallet Ledger
+    var statusFilter by remember { mutableStateOf(0) } // 0 All, 1 Pending, 2 Approved, 3 Paid, 4 Reversed
     var showAdjust by remember { mutableStateOf(false) }
+
+    var enabled by remember(referralSettings.enabled) { mutableStateOf(referralSettings.enabled) }
+    var r30 by remember(referralSettings.rate30Days) { mutableStateOf(referralSettings.rate30Days.toInt().toString()) }
+    var r15 by remember(referralSettings.rate15Days) { mutableStateOf(referralSettings.rate15Days.toInt().toString()) }
+    var r7 by remember(referralSettings.rate7Days) { mutableStateOf(referralSettings.rate7Days.toInt().toString()) }
+    var r3 by remember(referralSettings.rate3Days) { mutableStateOf(referralSettings.rate3Days.toInt().toString()) }
+    var r1 by remember(referralSettings.rate1Day) { mutableStateOf(referralSettings.rate1Day.toInt().toString()) }
+
+    val totalReferredCustomers = remember(referrals, users) {
+        val fromRecords = referrals.map { it.referredUserId }.filter { it.isNotBlank() }.toSet()
+        val fromUsers = users.filter { it.referredBy.isNotBlank() }.map { it.uid }.toSet()
+        (fromRecords + fromUsers).size
+    }
+    val pendingSum = remember(referrals) {
+        referrals.filter { it.status.equals("Pending", true) }.sumOf { it.commissionEarned }
+    }
+    val approvedSum = remember(referrals) {
+        referrals.filter { it.status.equals("Approved", true) || it.status.equals("Credited", true) }
+            .sumOf { it.commissionEarned }
+    }
+    val paidSum = remember(referrals) {
+        referrals.filter { it.status.equals("Paid", true) }.sumOf { it.commissionEarned }
+    }
+    val referrerSummaries = remember(referrals, users) {
+        referrals.groupBy { it.referrerId }.map { (refId, list) ->
+            val u = users.firstOrNull { it.uid == refId }
+            val name = u?.displayName?.ifBlank { u.email.ifBlank { refId.take(10) } } ?: refId.take(10)
+            val role = list.firstOrNull()?.referrerType ?: u?.role ?: "customer"
+            Triple(
+                name to role,
+                list.map { it.referredUserId }.filter { it.isNotBlank() }.distinct().size,
+                Triple(
+                    list.filter { it.status.equals("Approved", true) || it.status.equals("Credited", true) }.sumOf { it.commissionEarned },
+                    list.filter { it.status.equals("Paid", true) }.sumOf { it.commissionEarned },
+                    list.filter { !it.status.equals("Rejected", true) && !it.status.equals("Reversed", true) }.sumOf { it.commissionEarned }
+                )
+            )
+        }.sortedByDescending { it.third.third }
+    }
+    val filterLabels = listOf("All", "Pending", "Approved", "Paid", "Reversed")
+    val filteredReferrals = remember(referrals, statusFilter) {
+        referrals.filter { r ->
+            when (statusFilter) {
+                1 -> r.status.equals("Pending", true)
+                2 -> r.status.equals("Approved", true) || r.status.equals("Credited", true)
+                3 -> r.status.equals("Paid", true)
+                4 -> r.status.equals("Reversed", true) || r.status.equals("Rejected", true)
+                else -> true
+            }
+        }.sortedByDescending { it.createdAt }
+    }
 
     if (showAdjust) {
         var uid by remember { mutableStateOf("") }
@@ -268,31 +333,210 @@ fun AdminReferralsWalletScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        RoleTopBar(title = "Referrals & Wallet", showBack = true, onBackClick = onBack)
+        RoleTopBar(title = "Referral Management", showBack = true, onBackClick = onBack)
         CustomerFeedbackBanner(banner, onDismissBanner)
         UnderlinedTabStrip(listOf("Referrals (${referrals.size})", "Wallet Ledger (${walletTx.size})"), tab, { tab = it })
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ForestPromoBanner("Active Referral Rate: ₹${referralRate.toInt()} per renewal", "Adjust wallet or open App Settings to edit rate", onActionClick = { showAdjust = true })
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             if (tab == 0) {
-                if (referrals.isEmpty()) CustomerEmptyState(Icons.Outlined.CardGiftcard, "No referral records", "Referral credits appear here.")
-                else referrals.sortedByDescending { it.createdAt }.forEach { r ->
-                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${r.referredUserName.ifBlank { "Customer" }} (₹${"%.0f".format(r.commissionEarned)})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                StatusChip(r.status)
+                // Lifetime Referral Commission Settings Card
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Lifetime Referral System", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Referrer earns on every approved booking & renewal forever.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Text("Referrer: ${r.referrerId.take(10)} (${r.referrerType}) · Renewals: ${r.renewalCount}", style = MaterialTheme.typography.bodySmall)
-                            if (r.status == "Pending") {
+                            Switch(
+                                checked = enabled,
+                                onCheckedChange = { enabled = it },
+                                modifier = Modifier.testTag("referral_system_toggle")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = r30, onValueChange = { r30 = it },
+                                label = { Text("30 Days (₹)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("ref_rate_30")
+                            )
+                            OutlinedTextField(
+                                value = r15, onValueChange = { r15 = it },
+                                label = { Text("15 Days (₹)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("ref_rate_15")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = r7, onValueChange = { r7 = it },
+                                label = { Text("7 Days (₹)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("ref_rate_7")
+                            )
+                            OutlinedTextField(
+                                value = r3, onValueChange = { r3 = it },
+                                label = { Text("3 Days (₹)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("ref_rate_3")
+                            )
+                            OutlinedTextField(
+                                value = r1, onValueChange = { r1 = it },
+                                label = { Text("1 Day (₹)") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("ref_rate_1")
+                            )
+                        }
+                        Text(
+                            "Note: Updating rates affects future approved payments only. Previous commission records are never modified.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkTertiary
+                        )
+                        SolidEmeraldButton(
+                            text = "Save Referral Rates",
+                            icon = Icons.Outlined.Save,
+                            onClick = {
+                                val next = referralSettings.copy(
+                                    enabled = enabled,
+                                    rate30Days = (r30.toDoubleOrNull() ?: referralSettings.rate30Days).coerceAtLeast(0.0),
+                                    rate15Days = (r15.toDoubleOrNull() ?: referralSettings.rate15Days).coerceAtLeast(0.0),
+                                    rate7Days = (r7.toDoubleOrNull() ?: referralSettings.rate7Days).coerceAtLeast(0.0),
+                                    rate3Days = (r3.toDoubleOrNull() ?: referralSettings.rate3Days).coerceAtLeast(0.0),
+                                    rate1Day = (r1.toDoubleOrNull() ?: referralSettings.rate1Day).coerceAtLeast(0.0)
+                                )
+                                onSaveReferralSettings(
+                                    next.copy(
+                                        commissionPerRenewal = next.rate30Days,
+                                        partnerCommissionPerRenewal = next.rate30Days
+                                    )
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("save_referral_rates_button")
+                        )
+                    }
+                }
+
+                // KPI Summary Strip
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HairlineCard(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Referred Users", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("$totalReferredCustomers", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = DeepForest)
+                        }
+                    }
+                    HairlineCard(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(TimeAndUpiUtils.formatInr(pendingSum), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = UrgentOrange)
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HairlineCard(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Approved / Due", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(TimeAndUpiUtils.formatInr(approvedSum), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                    }
+                    HairlineCard(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Paid Total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(TimeAndUpiUtils.formatInr(paidSum), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = DeepForest)
+                        }
+                    }
+                }
+
+                // Per-Referrer Earnings Summary
+                if (referrerSummaries.isNotEmpty()) {
+                    HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Referrer Earnings Summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            referrerSummaries.take(20).forEach { (identity, custCount, totals) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${identity.first} (${if (identity.second == "delivery_partner") "Partner" else "Customer"})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text("$custCount referred · Approved ${TimeAndUpiUtils.formatInr(totals.first)} · Paid ${TimeAndUpiUtils.formatInr(totals.second)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(TimeAndUpiUtils.formatInr(totals.third), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Status Filter Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    filterLabels.forEachIndexed { idx, label ->
+                        FilterChip(
+                            selected = statusFilter == idx,
+                            onClick = { statusFilter = idx },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                if (filteredReferrals.isEmpty()) {
+                    CustomerEmptyState(Icons.Outlined.CardGiftcard, "No ${filterLabels[statusFilter].lowercase()} referral records", "Lifetime commission entries appear here on every approved booking & renewal.")
+                } else {
+                    filteredReferrals.forEach { r ->
+                        val referrerUser = users.firstOrNull { it.uid == r.referrerId }
+                        val referrerName = referrerUser?.displayName?.ifBlank { r.referrerId.take(10) } ?: r.referrerId.take(10)
+                        HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${r.referredUserName.ifBlank { "Customer" }} · ${TimeAndUpiUtils.formatInr(r.commissionEarned)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StatusChip(r.status)
+                                }
+                                Text(
+                                    "Referrer: $referrerName (${if (r.referrerType == "delivery_partner") "Partner" else "Customer"}) · ${r.durationDays}d plan · Renewal #${r.renewalCount}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (r.planName.isNotBlank()) {
+                                    Text("Plan: ${r.planName} · Payment: ${r.paymentId.take(10)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (r.paidAt != null) {
+                                    Text("Paid on: ${CustomerRepository.formatShortDate(r.paidAt)}", style = MaterialTheme.typography.labelSmall, color = EmeraldDarkText)
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedEmeraldPill("Reject", accentColor = ErrorRed, onClick = { onUpdateReferral(r, "Rejected") })
-                                    SolidEmeraldButton("Approve", height = 40.dp, onClick = { onUpdateReferral(r, "Credited") })
+                                    if (r.status.equals("Pending", true)) {
+                                        OutlinedEmeraldPill("Reject", accentColor = ErrorRed, borderColor = ErrorRed.copy(alpha = 0.4f), onClick = { onUpdateReferral(r, "Rejected") })
+                                        SolidEmeraldButton("Approve", height = 40.dp, onClick = { onUpdateReferral(r, "Approved") })
+                                    } else if (r.status.equals("Approved", true) || r.status.equals("Credited", true)) {
+                                        SolidEmeraldButton("Mark as Paid", icon = Icons.Outlined.CheckCircle, height = 40.dp, onClick = { onUpdateReferral(r, "Paid") })
+                                    }
                                 }
                             }
                         }
                     }
                 }
             } else {
+                ForestPromoBanner(
+                    "Active 30d Referral Rate: ${TimeAndUpiUtils.formatInr(referralSettings.rate30Days.takeIf { it > 0 } ?: referralRate)}",
+                    "Manual wallet credit or debit (fully audited)",
+                    onActionClick = { showAdjust = true }
+                )
                 SolidEmeraldButton("Adjust Customer Wallet", icon = Icons.Outlined.AccountBalanceWallet, onClick = { showAdjust = true }, modifier = Modifier.fillMaxWidth())
                 walletTx.sortedByDescending { it.createdAt }.forEach { tx ->
                     val name = users.firstOrNull { it.uid == tx.userId }?.displayName ?: tx.userId.take(10)
@@ -302,7 +546,7 @@ fun AdminReferralsWalletScreen(
                                 Text("$name · ${tx.title}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(tx.referenceId, style = MaterialTheme.typography.labelSmall, color = InkTertiary)
                             }
-                            Text("${if (tx.type == "CREDIT") "+" else "-"}₹${"%.0f".format(tx.amount)}", fontWeight = FontWeight.Bold, color = if (tx.type == "CREDIT") EmeraldDarkText else ErrorRed)
+                            Text("${if (tx.type == "CREDIT") "+" else "-"}${TimeAndUpiUtils.formatInr(tx.amount)}", fontWeight = FontWeight.Bold, color = if (tx.type == "CREDIT") EmeraldDarkText else ErrorRed)
                         }
                     }
                 }
@@ -544,7 +788,14 @@ fun AdminSettingsScreen(
                     OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp Number") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = instructions, onValueChange = { instructions = it }, label = { Text("Payment Instructions") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = holidayRules, onValueChange = { holidayRules = it }, label = { Text("Holiday Rules") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = rateText, onValueChange = { rateText = it }, label = { Text("Referral Commission (₹/renewal)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = rateText,
+                        onValueChange = { rateText = it },
+                        label = { Text("Legacy 30d Referral Rate (₹)") },
+                        supportingText = { Text("Edit all duration-wise rates (30d/15d/7d/3d/1d) in Referral Management.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
             HairlineCard(modifier = Modifier.fillMaxWidth()) {
@@ -652,6 +903,142 @@ fun AdminRolePreviewScreen(
                             Text("${o.factory} ${o.gate} · Status: ${o.status}", style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminPaymentSettingsScreen(
+    config: CustomerFeatureConfig,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onSavePaymentSettings: (String, String, String, String) -> Unit,
+    onBack: () -> Unit
+) {
+    var upiId by remember(config.upiId) { mutableStateOf(config.upiId.ifBlank { TimeAndUpiUtils.DEFAULT_UPI_ID }) }
+    var merchantName by remember(config.upiAccountName) { mutableStateOf(config.upiAccountName.ifBlank { TimeAndUpiUtils.DEFAULT_MERCHANT_NAME }) }
+    var defaultQrUrl by remember(config.defaultQrUrl) { mutableStateOf(config.defaultQrUrl) }
+    var instructions by remember(config.paymentInstructions) { mutableStateOf(config.paymentInstructions) }
+
+    val trimmedUpi = upiId.trim()
+    val trimmedQr = defaultQrUrl.trim()
+    val usesCustomUrl = trimmedQr.startsWith("https://", true) || trimmedQr.startsWith("http://", true)
+    val usesBuiltInQr = !usesCustomUrl && trimmedUpi.equals(TimeAndUpiUtils.DEFAULT_UPI_ID, ignoreCase = true)
+
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        RoleTopBar(title = "Payment Settings", showBack = true, onBackClick = onBack)
+        CustomerFeedbackBanner(banner, onDismissBanner)
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Live Customer QR Preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Box(
+                        modifier = Modifier
+                            .size(190.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            usesCustomUrl -> AsyncImage(
+                                model = trimmedQr,
+                                contentDescription = "Custom Payment QR Preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            usesBuiltInQr -> Image(
+                                painter = painterResource(id = R.drawable.default_payment_qr),
+                                contentDescription = "Built-in Default Payment QR",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            trimmedUpi.contains("@") -> DeliveryQrCodeView(
+                                code = TimeAndUpiUtils.buildUpiPaymentUri(
+                                    trimmedUpi,
+                                    merchantName.ifBlank { TimeAndUpiUtils.DEFAULT_MERCHANT_NAME },
+                                    0.0,
+                                    "Balaji Tiffin"
+                                ).toString(),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            else -> Text("Enter valid UPI ID", style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                        }
+                    }
+                    Text(
+                        when {
+                            usesCustomUrl -> "Source: Custom HTTPS QR Image"
+                            usesBuiltInQr -> "Source: Built-in Default QR (${TimeAndUpiUtils.DEFAULT_UPI_ID})"
+                            else -> "Source: Auto-generated Dynamic QR for $trimmedUpi"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldDarkText
+                    )
+                }
+            }
+
+            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("UPI Payment Configuration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = upiId,
+                        onValueChange = { upiId = it },
+                        label = { Text("UPI ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("payment_settings_upi_id")
+                    )
+                    OutlinedTextField(
+                        value = merchantName,
+                        onValueChange = { merchantName = it },
+                        label = { Text("Merchant Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("payment_settings_merchant_name")
+                    )
+                    OutlinedTextField(
+                        value = defaultQrUrl,
+                        onValueChange = { defaultQrUrl = it },
+                        label = { Text("Default Payment QR Image URL (optional)") },
+                        supportingText = { Text("Leave blank to use built-in QR (for default UPI) or dynamic QR.") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("payment_settings_qr_url")
+                    )
+                    if (defaultQrUrl.isNotBlank()) {
+                        OutlinedEmeraldPill(
+                            text = "Use Built-in Default QR",
+                            icon = Icons.Outlined.RestartAlt,
+                            onClick = { defaultQrUrl = "" },
+                            modifier = Modifier.testTag("reset_default_qr_button")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = instructions,
+                        onValueChange = { instructions = it },
+                        label = { Text("Payment Instructions (shown to customers)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Changes sync immediately to the Customer UPI Checkout page. Duplicate UTR reuse is blocked globally.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InkTertiary
+                    )
+                    SolidEmeraldButton(
+                        text = if (isBusy) "Saving..." else "Save Payment Settings",
+                        icon = Icons.Outlined.Save,
+                        enabled = !isBusy,
+                        onClick = { onSavePaymentSettings(upiId, merchantName, defaultQrUrl, instructions) },
+                        modifier = Modifier.fillMaxWidth().testTag("save_payment_settings_button")
+                    )
                 }
             }
         }

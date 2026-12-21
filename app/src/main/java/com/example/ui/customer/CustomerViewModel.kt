@@ -25,8 +25,14 @@ class CustomerViewModel(
     val featureConfig: StateFlow<CustomerFeatureConfig> = repository.observeFeatureConfig()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CustomerFeatureConfig())
 
+    val referralSettings: StateFlow<ReferralSettings> = repository.observeReferralSettings()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReferralSettings())
+
     val referralRate: StateFlow<Double> = repository.observeReferralRate()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 8.0)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 200.0)
+
+    val approvedReviews: StateFlow<List<FoodReview>> = repository.observeApprovedReviews()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val activePlans: StateFlow<List<SubscriptionPlan>> = repository.observeActivePlans()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

@@ -38,6 +38,7 @@ enum class AdminRoute {
     SUPPORT,
     REPORTS,
     SETTINGS,
+    PAYMENT_SETTINGS,
     AUDIT_LOGS,
     UPI_ROTATION,
     UNIVERSAL_CODES,
@@ -92,6 +93,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val tickets by vm.supportTickets.collectAsStateWithLifecycle()
     val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
     val featureConfig by vm.featureConfig.collectAsStateWithLifecycle()
+    val referralSettings by vm.referralSettings.collectAsStateWithLifecycle()
     val referralRate by vm.referralRate.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
     val upiAccounts by vm.upiAccounts.collectAsStateWithLifecycle()
@@ -292,7 +294,8 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onReject = vm::rejectPayment,
                     onRefund = vm::refundPayment,
                     onAddManual = vm::addManualPayment,
-                    onBack = { currentRoute = AdminRoute.DASHBOARD }
+                    onBack = { currentRoute = AdminRoute.DASHBOARD },
+                    plans = plans
                 )
                 AdminRoute.DELIVERIES -> AdminDeliveriesScreen(
                     deliveries = deliveries,
@@ -330,7 +333,9 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onDismissBanner = vm::clearBanner,
                     onUpdateReferral = vm::updateReferralStatus,
                     onAdjustWallet = vm::adjustWallet,
-                    onBack = { currentRoute = AdminRoute.MORE }
+                    onBack = { currentRoute = AdminRoute.MORE },
+                    referralSettings = referralSettings,
+                    onSaveReferralSettings = vm::saveReferralSettings
                 )
                 AdminRoute.REVIEWS -> AdminReviewsScreen(
                     reviews = reviews,
@@ -362,6 +367,14 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onSaveConfig = vm::saveAppConfig,
+                    onBack = { currentRoute = AdminRoute.MORE }
+                )
+                AdminRoute.PAYMENT_SETTINGS -> AdminPaymentSettingsScreen(
+                    config = featureConfig,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onSavePaymentSettings = vm::savePaymentSettings,
                     onBack = { currentRoute = AdminRoute.MORE }
                 )
                 AdminRoute.AUDIT_LOGS -> AdminAuditLogsScreen(
@@ -446,14 +459,15 @@ private fun AdminMoreMenuScreen(
             }
             HairlineCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp)) {
-                    DetailNavigationRow(Icons.Outlined.CardGiftcard, "Referrals & Rewards", "Wallet adjustments & credits", { onOpenRoute(AdminRoute.REFERRALS) })
+                    DetailNavigationRow(Icons.Outlined.CardGiftcard, "Referral Management", "Lifetime rates, stats & payouts", { onOpenRoute(AdminRoute.REFERRALS) })
                     DetailNavigationRow(Icons.Outlined.Reviews, "Reviews", "Reply, hide & restore", { onOpenRoute(AdminRoute.REVIEWS) })
                     DetailNavigationRow(Icons.Outlined.SupportAgent, "Support Tickets", if (pendingTickets > 0) "$pendingTickets pending tickets" else "Customer & Partner support", { onOpenRoute(AdminRoute.SUPPORT) })
                     DetailNavigationRow(Icons.Outlined.Assessment, "Reports & Finance", "Daily/Weekly/Monthly CSV", { onOpenRoute(AdminRoute.REPORTS) })
+                    DetailNavigationRow(Icons.Outlined.QrCode, "Payment Settings", "UPI ID, merchant name & default QR", { onOpenRoute(AdminRoute.PAYMENT_SETTINGS) })
                     DetailNavigationRow(Icons.Outlined.QrCode2, "UPI Rotation & Stats", "Multiple UPI IDs (10-min rotation)", { onOpenRoute(AdminRoute.UPI_ROTATION) })
                     DetailNavigationRow(Icons.Outlined.ConfirmationNumber, "Universal Codes", "Cross-factory beneficiary codes", { onOpenRoute(AdminRoute.UNIVERSAL_CODES) })
                     DetailNavigationRow(Icons.Outlined.Notifications, "Notifications", "Filter Read/Unread & Mark All Read", { onOpenRoute(AdminRoute.NOTIFICATIONS) })
-                    DetailNavigationRow(Icons.Outlined.Settings, "App Settings", "UPI, flags & referral rate", { onOpenRoute(AdminRoute.SETTINGS) })
+                    DetailNavigationRow(Icons.Outlined.Settings, "App Settings", "Contact, flags & holiday rules", { onOpenRoute(AdminRoute.SETTINGS) })
                     DetailNavigationRow(Icons.Outlined.History, "Audit Logs", "Immutable Admin history", { onOpenRoute(AdminRoute.AUDIT_LOGS) })
                     DetailNavigationRow(Icons.Outlined.AutoAwesome, "Admin AI Assistant", "Query business status", onOpenAi, showDivider = false)
                 }

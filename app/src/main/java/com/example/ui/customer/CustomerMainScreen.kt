@@ -48,7 +48,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
 
     val profile by vm.profile.collectAsStateWithLifecycle()
     val config by vm.featureConfig.collectAsStateWithLifecycle()
+    val referralSettings by vm.referralSettings.collectAsStateWithLifecycle()
     val referralRate by vm.referralRate.collectAsStateWithLifecycle()
+    val approvedReviews by vm.approvedReviews.collectAsStateWithLifecycle()
     val activePlans by vm.activePlans.collectAsStateWithLifecycle()
     val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
     val payments by vm.payments.collectAsStateWithLifecycle()
@@ -154,6 +156,8 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                 CustomerRoute.SUBSCRIPTIONS -> CustomerSubscriptionsScreen(
                     plans = activePlans,
                     subscriptions = subscriptions,
+                    approvedReviews = approvedReviews,
+                    onOpenReviews = { vm.clearBanner(); route = CustomerRoute.REVIEWS },
                     onBack = { route = CustomerRoute.HOME },
                     onSelectPlanToPay = { plan ->
                         vm.selectPlan(plan)
@@ -222,7 +226,8 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
                     onApplyCode = vm::applyReferralCode,
-                    onBack = { route = CustomerRoute.MORE }
+                    onBack = { route = CustomerRoute.MORE },
+                    referralSettings = referralSettings
                 )
                 CustomerRoute.REVIEWS -> CustomerReviewsScreen(
                     config = config,

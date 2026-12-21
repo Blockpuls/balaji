@@ -36,7 +36,8 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     val announcements: StateFlow<List<Announcement>> = repo.observeAnnouncements().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val auditLogs: StateFlow<List<AdminAuditLog>> = repo.observeAuditLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val featureConfig: StateFlow<CustomerFeatureConfig> = repo.observeFeatureConfig().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CustomerFeatureConfig())
-    val referralRate: StateFlow<Double> = repo.observeReferralRate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 8.0)
+    val referralSettings: StateFlow<ReferralSettings> = repo.observeReferralSettings().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReferralSettings())
+    val referralRate: StateFlow<Double> = repo.observeReferralRate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 200.0)
     val notifications: StateFlow<List<AppNotification>> = repo.observeNotifications().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val upiAccounts: StateFlow<List<UpiAccount>> = repo.observeUpiAccounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val upiAdminMeta: StateFlow<List<UpiAccountAdminMeta>> = repo.observeUpiAdminMeta().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -180,7 +181,15 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
         launchAction("Ticket marked $status.") { repo.resolveSupportTicket(ticket, status, reply) }
 
     fun saveAppConfig(cfg: CustomerFeatureConfig, rate: Double) =
-        launchAction("App settings & referral rate saved.") { repo.saveAppConfig(cfg, rate) }
+        launchAction("App settings saved.") { repo.saveAppConfig(cfg, rate) }
+
+    fun saveReferralSettings(settings: ReferralSettings) =
+        launchAction("Lifetime referral rates saved & synced!") { repo.saveReferralSettings(settings) }
+
+    fun savePaymentSettings(upiId: String, accountName: String, defaultQrUrl: String, instructions: String) =
+        launchAction("Payment settings & UPI QR updated!") {
+            repo.savePaymentSettings(upiId, accountName, defaultQrUrl, instructions)
+        }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

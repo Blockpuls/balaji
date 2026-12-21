@@ -81,18 +81,51 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         awaitClose { registration.remove() }
     }
 
+    fun observeReferralSettings(): Flow<ReferralSettings> = callbackFlow {
+        val registration = db.collection("business_settings").document("referral_config")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(ReferralSettings())
+                    return@addSnapshotListener
+                }
+                val parsed = snapshot?.let { doc ->
+                    val legacy = (doc.get("commissionPerRenewal") as? Number)?.toDouble() ?: 200.0
+                    ReferralSettings(
+                        id = doc.id,
+                        enabled = doc.getBoolean("enabled") ?: true,
+                        rate30Days = (doc.get("rate30Days") as? Number)?.toDouble() ?: legacy,
+                        rate15Days = (doc.get("rate15Days") as? Number)?.toDouble() ?: 100.0,
+                        rate7Days = (doc.get("rate7Days") as? Number)?.toDouble() ?: 30.0,
+                        rate3Days = (doc.get("rate3Days") as? Number)?.toDouble() ?: 24.0,
+                        rate1Day = (doc.get("rate1Day") as? Number)?.toDouble() ?: 8.0,
+                        commissionPerRenewal = legacy,
+                        partnerCommissionPerRenewal = (doc.get("partnerCommissionPerRenewal") as? Number)?.toDouble() ?: legacy
+                    )
+                } ?: ReferralSettings()
+                trySend(parsed)
+            }
+        awaitClose { registration.remove() }
+    }
+
     fun observeReferralRate(): Flow<Double> = callbackFlow {
         val registration = db.collection("business_settings").document("referral_config")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    trySend(8.0)
+                    trySend(200.0)
                     return@addSnapshotListener
                 }
-                val rate = (snapshot?.get("commissionPerRenewal") as? Number)?.toDouble() ?: 8.0
+                val rate = (snapshot?.get("rate30Days") as? Number)?.toDouble()
+                    ?: (snapshot?.get("commissionPerRenewal") as? Number)?.toDouble()
+                    ?: 200.0
                 trySend(rate)
             }
         awaitClose { registration.remove() }
     }
+
+    fun observeApprovedReviews(): Flow<List<FoodReview>> =
+        observeQuery("reviews") { firestore ->
+            firestore.collection("reviews").whereEqualTo("status", "Approved")
+        }
 
     fun observeActivePlans(): Flow<List<SubscriptionPlan>> =
         observeQuery("tiffin_plans") { firestore ->

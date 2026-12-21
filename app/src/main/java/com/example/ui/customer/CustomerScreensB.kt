@@ -384,7 +384,8 @@ fun CustomerReferralWalletScreen(
     banner: ActionBanner?,
     onDismissBanner: () -> Unit,
     onApplyCode: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    referralSettings: ReferralSettings = ReferralSettings()
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -434,23 +435,53 @@ fun CustomerReferralWalletScreen(
                 }
             }
 
-            if (config.referralsEnabled) {
+            if (config.referralsEnabled && referralSettings.enabled) {
                 ForestPromoBanner(
-                    title = "Earn ₹${commissionRate.toInt()} per verified renewal",
-                    actionText = "Share your referral code now",
+                    title = "Lifetime Referral: Up to ₹${referralSettings.rate30Days.toInt()} per renewal!",
+                    actionText = "Share your referral code & earn on EVERY renewal forever",
                     onActionClick = {
                         if (code.isNotBlank()) {
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Join Balaji Tiffin (Bagru Industrial Area) using my referral code: $code"
+                                    "Join Balaji Tiffin using my referral code: $code"
                                 )
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "Share referral code"))
                         }
                     }
                 )
+                HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Lifetime Commission per Booking / Renewal", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("30 Days Plan", style = MaterialTheme.typography.bodySmall)
+                            Text("₹${referralSettings.rate30Days.toInt()}", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("15 Days Plan", style = MaterialTheme.typography.bodySmall)
+                            Text("₹${referralSettings.rate15Days.toInt()}", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("7 Days Plan", style = MaterialTheme.typography.bodySmall)
+                            Text("₹${referralSettings.rate7Days.toInt()}", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("3 Days Plan", style = MaterialTheme.typography.bodySmall)
+                            Text("₹${referralSettings.rate3Days.toInt()}", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("1 Day Plan", style = MaterialTheme.typography.bodySmall)
+                            Text("₹${referralSettings.rate1Day.toInt()}", fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                        }
+                        Text(
+                            "Once a customer registers with your code, you earn commission on EVERY approved renewal forever.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkTertiary
+                        )
+                    }
+                }
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("Your Referral Code", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

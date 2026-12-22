@@ -52,6 +52,11 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     private val _banner = MutableStateFlow<ActionBanner?>(null)
     val banner: StateFlow<ActionBanner?> = _banner.asStateFlow()
 
+    private val _dispatchCodeError = MutableStateFlow<String?>(null)
+    val dispatchCodeError: StateFlow<String?> = _dispatchCodeError.asStateFlow()
+
+    private var isCheckingDispatchCode = false
+
     fun clearBanner() { _banner.value = null }
 
     private fun launchAction(successMessage: String, block: suspend () -> Result<Unit>) {
@@ -210,14 +215,42 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
             repo.savePaymentSettings(upiId, accountName, defaultQrUrl, instructions)
         }
 
-    fun rotateDispatchCode(validityHours: Int = 12) =
-        launchAction("New random one-time Dispatch Code generated!") {
-            repo.generateAndRotateDispatchCode(validityHours).map { }
+    fun rotateDispatchCode(validityHours: Int = 12) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _dispatchCodeError.value = null
+            val res = repo.generateAndRotateDispatchCode(validityHours)
+            _banner.value = res.fold(
+                onSuccess = { newCode ->
+                    ActionBanner("New random Dispatch Code generated: $newCode")
+                },
+                onFailure = { e ->
+                    val msg = e.message ?: "Dispatch code generate nahi ho paya."
+                    _dispatchCodeError.value = msg
+                    ActionBanner(msg, isError = true)
+                }
+            )
+            _isBusy.value = false
         }
+    }
 
     fun ensureFreshDispatchCode() {
+        if (isCheckingDispatchCode) return
         viewModelScope.launch {
-            repo.syncUsedSlotAndRotateIfConsumed()
+            isCheckingDispatchCode = true
+            val res = repo.syncUsedSlotAndRotateIfConsumed()
+            res.fold(
+                onSuccess = {
+                    _dispatchCodeError.value = null
+                },
+                onFailure = { e ->
+                    val msg = e.message ?: "Dispatch code check/generate fail hua."
+                    _dispatchCodeError.value = msg
+                    _banner.value = ActionBanner(msg, isError = true)
+                }
+            )
+            isCheckingDispatchCode = false
         }
     }
 

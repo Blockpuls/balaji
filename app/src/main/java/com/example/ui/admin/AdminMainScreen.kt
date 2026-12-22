@@ -101,6 +101,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val upiAdminMeta by vm.upiAdminMeta.collectAsStateWithLifecycle()
     val universalCodes by vm.universalCodes.collectAsStateWithLifecycle()
     val activeDispatchCode by vm.activeDispatchCode.collectAsStateWithLifecycle()
+    val dispatchCodeError by vm.dispatchCodeError.collectAsStateWithLifecycle()
     val dispatchBatches by vm.dispatchBatches.collectAsStateWithLifecycle()
     val kitchenEntries by vm.kitchenEntries.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
@@ -405,7 +406,8 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onTransferFactory = vm::transferFactory,
                     onToggleFactoryDisabled = vm::togglePartnerFactoryDisabled,
                     onNotifyCustomers = vm::notifyCustomersForBatch,
-                    onBack = { currentRoute = AdminRoute.MORE }
+                    onBack = { currentRoute = AdminRoute.MORE },
+                    dispatchCodeError = dispatchCodeError
                 )
                 AdminRoute.UPI_ROTATION -> AdminUpiManagerScreen(
                     upiAccounts = upiAccounts,

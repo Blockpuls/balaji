@@ -54,7 +54,8 @@ fun AdminDispatchScreen(
     onTransferFactory: (Factory, String, String) -> Unit,
     onToggleFactoryDisabled: (DeliveryPartnerProfile, String, Boolean) -> Unit,
     onNotifyCustomers: (factoryId: String, factoryName: String, session: String, stage: String, batchCode: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    dispatchCodeError: String? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -63,9 +64,14 @@ fun AdminDispatchScreen(
     var session by remember { mutableStateOf("Morning") }
     val today = remember { TimeAndUpiUtils.todayIstDateString() }
 
-    // Auto-check and rotate if previous random code was consumed or expired
-    LaunchedEffect(activeDispatchCode?.activeCode, activeDispatchCode?.used) {
+    // Check once on open and whenever an existing code becomes used/inactive
+    LaunchedEffect(Unit) {
         onEnsureFreshCode()
+    }
+    LaunchedEffect(activeDispatchCode?.used, activeDispatchCode?.active) {
+        if (activeDispatchCode != null && (activeDispatchCode.used || !activeDispatchCode.active)) {
+            onEnsureFreshCode()
+        }
     }
 
     var readyEditTarget by remember { mutableStateOf<FactoryDailyStats?>(null) }
@@ -225,6 +231,11 @@ fun AdminDispatchScreen(
                 containerColor = EmeraldSoft.copy(alpha = 0.55f)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isCodeUsable = activeDispatchCode != null &&
+                        activeDispatchCode.activeCode.isNotBlank() &&
+                        activeDispatchCode.active &&
+                        !activeDispatchCode.used &&
+                        (activeDispatchCode.expiresAtMillis == 0L || activeDispatchCode.expiresAtMillis > System.currentTimeMillis())
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -233,15 +244,31 @@ fun AdminDispatchScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Active One-Time Dispatch Code", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = DeepForest)
                             Text(
-                                text = activeDispatchCode?.activeCode?.takeIf { it.isNotBlank() && !activeDispatchCode.used } ?: "Generating...",
+                                text = when {
+                                    isCodeUsable -> activeDispatchCode!!.activeCode
+                                    dispatchCodeError != null -> "Not Generated"
+                                    else -> "Generating..."
+                                },
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = DeepForest,
-                                letterSpacing = 3.sp,
+                                color = if (dispatchCodeError != null && !isCodeUsable) ErrorRed else DeepForest,
+                                letterSpacing = if (isCodeUsable) 3.sp else 0.sp,
                                 modifier = Modifier.testTag("admin_active_dispatch_code")
                             )
                         }
-                        SoftTag("ONE-TIME", TagMintBg, TagMintFg)
+                        SoftTag(
+                            text = if (dispatchCodeError != null && !isCodeUsable) "ERROR" else "ONE-TIME",
+                            backgroundColor = if (dispatchCodeError != null && !isCodeUsable) ErrorRedSoft else TagMintBg,
+                            contentColor = if (dispatchCodeError != null && !isCodeUsable) ErrorRed else TagMintFg
+                        )
+                    }
+                    if (dispatchCodeError != null) {
+                        Text(
+                            text = dispatchCodeError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ErrorRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     Text(
                         text = buildString {

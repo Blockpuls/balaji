@@ -1375,6 +1375,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
         val reg = db.collection("dispatch_codes").document("active")
             .addSnapshotListener { snap, err ->
                 if (err != null) {
+                    Log.w(TAG, "observeActiveDispatchCode failed: ${err.message}")
                     trySend(null)
                     return@addSnapshotListener
                 }
@@ -1390,10 +1391,24 @@ class AdminRepository(private val db: FirebaseFirestore) {
     fun observeKitchenReadyEntries(): Flow<List<KitchenProduction>> =
         observeQuery("kitchen_production") { it.collection("kitchen_production") }
 
+    private fun friendlyDispatchError(t: Throwable): Throwable {
+        val msg = t.message.orEmpty()
+        return if (msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
+            msg.contains("Missing or insufficient permissions", ignoreCase = true)
+        ) {
+            IllegalStateException("Firebase Firestore Rules deploy nahi hain! dispatch_codes permission denied — updated firestore.rules deploy karein.")
+        } else t
+    }
+
     suspend fun generateAndRotateDispatchCode(validityHours: Int = 12): Result<String> = runCatching {
         val admin = requireSuperAdmin()
         val activeRef = db.collection("dispatch_codes").document("active")
-        val existingSnap = activeRef.get().await()
+        val existingSnap = try {
+            activeRef.get().await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw friendlyDispatchError(e)
+        }
         val previousCode = existingSnap.getString("activeCode").orEmpty().trim().uppercase(Locale.US)
         val nextVersion = ((existingSnap.get("version") as? Number)?.toInt() ?: 0) + 1
 
@@ -1437,7 +1452,12 @@ class AdminRepository(private val db: FirebaseFirestore) {
                 "createdAt" to FieldValue.serverTimestamp()
             )
         )
-        batch.commit().await()
+        try {
+            batch.commit().await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw friendlyDispatchError(e)
+        }
         writeAudit(
             admin, "DISPATCH_CODE_GENERATED", "dispatch_codes", "active",
             com.example.util.DispatchUtils.maskDispatchCode(previousCode),
@@ -1448,21 +1468,35 @@ class AdminRepository(private val db: FirebaseFirestore) {
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun syncUsedSlotAndRotateIfConsumed(): Result<Boolean> = runCatching {
+        requireSuperAdmin()
         val activeRef = db.collection("dispatch_codes").document("active")
-        val snap = activeRef.get().await()
+        val snap = try {
+            activeRef.get().await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw friendlyDispatchError(e)
+        }
         if (!snap.exists()) {
             generateAndRotateDispatchCode().getOrThrow()
             return@runCatching true
         }
         val code = snap.getString("activeCode").orEmpty().trim().uppercase(Locale.US)
+        val isActive = snap.getBoolean("active") ?: false
+        val isUsed = snap.getBoolean("used") ?: false
         val expires = (snap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
-        if (code.isBlank() || (expires > 0L && expires <= System.currentTimeMillis())) {
+        if (code.isBlank() || !isActive || isUsed || (expires > 0L && expires <= System.currentTimeMillis())) {
             generateAndRotateDispatchCode().getOrThrow()
             return@runCatching true
         }
-        val slotSnap = db.collection("dispatch_code_slots").document(code).get().await()
+        val slotSnap = try {
+            db.collection("dispatch_code_slots").document(code).get().await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw friendlyDispatchError(e)
+        }
         val slotUsed = slotSnap.getBoolean("used") ?: false
-        if (slotUsed || !slotSnap.exists()) {
+        val slotActive = slotSnap.getBoolean("active") ?: false
+        if (!slotSnap.exists() || slotUsed || !slotActive) {
             generateAndRotateDispatchCode().getOrThrow()
             return@runCatching true
         }

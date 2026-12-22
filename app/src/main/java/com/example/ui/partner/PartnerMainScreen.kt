@@ -54,7 +54,7 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val isActivePartner by vm.isActivePartner.collectAsStateWithLifecycle()
     val featureConfig by vm.featureConfig.collectAsStateWithLifecycle()
     val referralRate by vm.referralRate.collectAsStateWithLifecycle()
-    val orders by vm.assignedOrders.collectAsStateWithLifecycle()
+    val orders by vm.allOrders.collectAsStateWithLifecycle()
     val verificationLogs by vm.verificationLogs.collectAsStateWithLifecycle()
     val factoryRequests by vm.factoryRequests.collectAsStateWithLifecycle()
     val earnings by vm.earnings.collectAsStateWithLifecycle()

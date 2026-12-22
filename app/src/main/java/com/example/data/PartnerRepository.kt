@@ -244,7 +244,8 @@ class PartnerRepository(
         val items: List<BeneficiaryLineItem>,
         val shift: String,
         val factoryName: String,
-        val message: String
+        val message: String,
+        val completedOrders: List<DeliveryOrder> = emptyList()
     )
 
     private class VerificationRejectedException(
@@ -387,7 +388,18 @@ class PartnerRepository(
                 "Delivery verified & completed for ${orderSnap.getString("customerName").orEmpty().ifBlank { "customer" }}."
             }.await()
 
-            Result.success(successMessage)
+            val resolvedCustomerId = orderHint?.customerId.orEmpty().ifBlank {
+                runCatching { orderRef.get().await().getString("customerId").orEmpty() }.getOrDefault("")
+            }
+            val resolvedFactoryId = orderHint?.factoryId.orEmpty()
+            val resolvedShift = orderHint?.shift.orEmpty().ifBlank { expectedShift.orEmpty() }.ifBlank { com.example.util.TimeAndUpiUtils.currentAmPmShift() }
+            val resolvedDate = orderHint?.dateString.orEmpty().ifBlank { today }
+            val resolvedQty = (orderHint?.quantity ?: 1).coerceAtLeast(1)
+            if (resolvedCustomerId.isNotBlank()) {
+                consumeActiveSubscriptionMeal(resolvedCustomerId, resolvedShift, resolvedQty, resolvedDate)
+            }
+            val batchNote = advancePartnerActiveBatch(verifiedUid, resolvedFactoryId, resolvedShift, resolvedDate, resolvedQty)
+            Result.success(successMessage + batchNote)
         } catch (rejected: VerificationRejectedException) {
             recordFailedVerificationLog(
                 partnerId = partnerId,
@@ -622,34 +634,75 @@ class PartnerRepository(
                             .equals(cleanInput, ignoreCase = true)
                 }
                 val label = matchedCustomer?.customerName?.ifBlank { "Customer #$tokenInfo" } ?: "Customer #$tokenInfo"
-                // Best-effort Firestore log update if online
+                // Sync existing matching order (or active subscription) + batch + awaited audit log
+                val matchedOrders = if (matchedCustomer != null) {
+                    runCatching {
+                        val qty = matchedCustomer.quantity.coerceAtLeast(1)
+                        val orderRef = db.collection("delivery_orders").document(matchedCustomer.id)
+                        orderRef.update(
+                            mapOf(
+                                "status" to "Completed",
+                                "assignedPartnerId" to (Firebase.auth.currentUser?.uid ?: partnerId),
+                                "partnerName" to partnerName.ifBlank { matchedCustomer.partnerName },
+                                "completedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                        consumeActiveSubscriptionMeal(matchedCustomer.customerId, tokenShift, qty, today)
+                        advancePartnerActiveBatch(
+                            partnerId = Firebase.auth.currentUser?.uid ?: partnerId,
+                            factoryId = matchedCustomer.factoryId.ifBlank { effectiveFactoryId },
+                            shift = tokenShift,
+                            today = today,
+                            qty = qty
+                        )
+                        listOf(matchedCustomer.copy(status = "Completed", assignedPartnerId = Firebase.auth.currentUser?.uid ?: partnerId))
+                    }.getOrDefault(emptyList())
+                } else {
+                    runCatching {
+                        completeMatchingOrdersAndSubs(
+                            partnerId = Firebase.auth.currentUser?.uid ?: partnerId,
+                            partnerName = partnerName,
+                            factoryId = effectiveFactoryId,
+                            factoryName = effectiveFactoryId,
+                            dateString = today,
+                            shift = tokenShift,
+                            codeUsed = cleanInput.uppercase(Locale.US),
+                            maxCustomers = 1,
+                            candidateOrders = candidateOrders
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val verifiedQty = matchedOrders.sumOf { it.quantity.coerceAtLeast(1) }.coerceAtLeast(1)
+                val firstDone = matchedOrders.firstOrNull()
                 runCatching {
                     val verifiedUid = Firebase.auth.currentUser?.uid
                     if (!verifiedUid.isNullOrBlank()) {
                         db.collection("delivery_verification_logs").add(
                             hashMapOf(
                                 "partnerId" to verifiedUid,
-                                "customerId" to matchedCustomer?.customerId.orEmpty(),
-                                "factoryId" to effectiveFactoryId,
-                                "deliveryOrderId" to matchedCustomer?.id.orEmpty(),
+                                "customerId" to (firstDone?.customerId ?: matchedCustomer?.customerId.orEmpty()),
+                                "factoryId" to (firstDone?.factoryId?.ifBlank { effectiveFactoryId } ?: effectiveFactoryId),
+                                "deliveryOrderId" to (firstDone?.id ?: matchedCustomer?.id.orEmpty()),
                                 "groupCode" to cleanInput.uppercase(Locale.US),
-                                "verifiedQuantity" to (matchedCustomer?.quantity ?: 1),
+                                "verifiedQuantity" to verifiedQty,
                                 "dateString" to today,
                                 "shift" to tokenShift,
                                 "result" to "SUCCESS",
                                 "failureReason" to "",
                                 "createdAt" to FieldValue.serverTimestamp()
                             )
-                        )
+                        ).await()
                     }
                 }
+                val finalLabel = firstDone?.customerName?.ifBlank { label } ?: label
                 return Result.success(
                     RapidVerifyOutcome(
-                        totalQuantity = (matchedCustomer?.quantity ?: 1).coerceAtLeast(1),
-                        items = listOf(BeneficiaryLineItem(label = label, quantity = (matchedCustomer?.quantity ?: 1).coerceAtLeast(1))),
+                        totalQuantity = verifiedQty,
+                        items = listOf(BeneficiaryLineItem(label = finalLabel, quantity = verifiedQty)),
                         shift = tokenShift,
-                        factoryName = matchedCustomer?.factory?.ifBlank { effectiveFactoryId } ?: effectiveFactoryId,
-                        message = "Delivery Verified! ($tokenShift · $label · Qty ${(matchedCustomer?.quantity ?: 1).coerceAtLeast(1)})"
+                        factoryName = firstDone?.factory?.ifBlank { effectiveFactoryId } ?: matchedCustomer?.factory?.ifBlank { effectiveFactoryId } ?: effectiveFactoryId,
+                        message = "Delivery Verified! ($tokenShift · $finalLabel · Qty $verifiedQty)",
+                        completedOrders = matchedOrders
                     )
                 )
             } else {
@@ -666,33 +719,75 @@ class PartnerRepository(
                 expectedShift = activeShift
             )
             if (codeOk) {
+                val authUid = Firebase.auth.currentUser?.uid ?: partnerId
+                val completedList = runCatching {
+                    completeMatchingOrdersAndSubs(
+                        partnerId = authUid,
+                        partnerName = partnerName,
+                        factoryId = effectiveFactoryId,
+                        factoryName = candidateOrders.firstOrNull { it.factoryId == effectiveFactoryId }?.factory.orEmpty(),
+                        dateString = today,
+                        shift = codeShift,
+                        codeUsed = cleanInput,
+                        maxCustomers = 1,
+                        candidateOrders = candidateOrders
+                    )
+                }.onFailure { err ->
+                    Log.w(TAG, "4-digit sync orders/subs failed: ${err.message}")
+                }.getOrDefault(emptyList())
+
+                val totalQty = completedList.sumOf { it.quantity.coerceAtLeast(1) }.coerceAtLeast(if (completedList.isEmpty()) 0 else 1)
+                val firstOrder = completedList.firstOrNull()
+                val batchFactoryId = firstOrder?.factoryId?.ifBlank { effectiveFactoryId } ?: effectiveFactoryId
+                val batchNote = if (completedList.isNotEmpty()) {
+                    advancePartnerActiveBatch(
+                        partnerId = authUid,
+                        factoryId = batchFactoryId,
+                        shift = codeShift,
+                        today = today,
+                        qty = totalQty.coerceAtLeast(1)
+                    )
+                } else ""
+
+                // Always await verification log so Partner History & Admin audit logs sync immediately
                 runCatching {
-                    val verifiedUid = Firebase.auth.currentUser?.uid
-                    if (!verifiedUid.isNullOrBlank()) {
+                    if (authUid.isNotBlank()) {
                         db.collection("delivery_verification_logs").add(
                             hashMapOf(
-                                "partnerId" to verifiedUid,
-                                "customerId" to "",
-                                "factoryId" to effectiveFactoryId,
-                                "deliveryOrderId" to "",
+                                "partnerId" to authUid,
+                                "customerId" to firstOrder?.customerId.orEmpty(),
+                                "factoryId" to batchFactoryId,
+                                "deliveryOrderId" to firstOrder?.id.orEmpty(),
                                 "groupCode" to cleanInput,
-                                "verifiedQuantity" to 1,
+                                "verifiedQuantity" to totalQty.coerceAtLeast(1),
                                 "dateString" to today,
                                 "shift" to codeShift,
                                 "result" to "SUCCESS",
                                 "failureReason" to "",
                                 "createdAt" to FieldValue.serverTimestamp()
                             )
-                        )
+                        ).await()
                     }
+                }
+
+                val summaryMsg = if (firstOrder != null) {
+                    val custLabel = firstOrder.customerName.ifBlank { "Customer" }
+                    "Delivered & Synced! $custLabel ($codeShift · Qty $totalQty · Code $cleanInput)$batchNote"
+                } else {
+                    "Code $cleanInput verified ($codeShift Shift). Is shift ke sabhi active customers aaj pehle hi mark ho chuke hain."
                 }
                 return Result.success(
                     RapidVerifyOutcome(
-                        totalQuantity = 1,
-                        items = listOf(BeneficiaryLineItem(label = "$codeShift Delivery #$cleanInput", quantity = 1)),
+                        totalQuantity = totalQty.coerceAtLeast(1),
+                        items = if (completedList.isNotEmpty()) {
+                            completedList.map { BeneficiaryLineItem(label = it.customerName.ifBlank { "Customer" }, quantity = it.quantity.coerceAtLeast(1)) }
+                        } else {
+                            listOf(BeneficiaryLineItem(label = "$codeShift Delivery #$cleanInput", quantity = 1))
+                        },
                         shift = codeShift,
-                        factoryName = effectiveFactoryId,
-                        message = "Delivery Verified! ($codeShift Shift · Code $cleanInput)"
+                        factoryName = firstOrder?.factory?.ifBlank { batchFactoryId } ?: batchFactoryId,
+                        message = summaryMsg,
+                        completedOrders = completedList
                     )
                 )
             } else {
@@ -1254,12 +1349,19 @@ class PartnerRepository(
 
         val ctx = appContext
         val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        val activeAmPmShift = com.example.util.TimeAndUpiUtils.currentAmPmShift()
         val offlineTokenValid = ctx != null &&
             com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(cleanInput, today).first
+        val shift4Valid = com.example.util.OfflineCodeVerifier.verifyDailyShiftCode4(
+            rawInput = cleanInput,
+            dateIst = today,
+            expectedShift = activeAmPmShift
+        ).first
         val codeMatchesFactory = cleanInput == expectedFactoryCode ||
             cleanInput == factory.id.uppercase(Locale.US) ||
             (factory.deliveryQrCode.isNotBlank() && cleanInput == factory.deliveryQrCode.trim().uppercase(Locale.US)) ||
-            offlineTokenValid
+            offlineTokenValid ||
+            shift4Valid
         if (!codeMatchesFactory) {
             // Also accept any active delivery_order groupCode/verificationCode at that factory today
             val orderMatch = db.collection("delivery_orders")
@@ -1275,7 +1377,7 @@ class PartnerRepository(
                     .get().await()
             } else orderMatch
             require(!singleMatch.isEmpty) {
-                "Galat Factory QR / Code. Sahi code ($expectedFactoryCode ya factory order/QR code) enter karein."
+                "Galat code. Sahi 4-digit $activeAmPmShift code, Factory QR ($expectedFactoryCode), ya order code enter karein."
             }
         }
 
@@ -1299,12 +1401,25 @@ class PartnerRepository(
             com.example.util.OfflineCodeVerifier.updateLocalBatchFactoryDelivered(
                 ctx, batchId, factory.id, deliveredQty, missing, shortReason.trim(), verificationMethod
             )
-            return@runCatching "${factory.name} collection point par $deliveredQty tiffin DELIVERED mark ho gaye (Offline)!"
+            // Best-effort sync matching customer orders & subscriptions online
+            runCatching {
+                completeMatchingOrdersAndSubs(
+                    partnerId = verifiedUid,
+                    partnerName = localBatch.partnerName,
+                    factoryId = factory.id,
+                    factoryName = factory.name,
+                    dateString = localBatch.dateString.ifBlank { today },
+                    shift = localBatch.session.ifBlank { activeAmPmShift },
+                    codeUsed = cleanInput,
+                    maxCustomers = deliveredQty.coerceAtLeast(1)
+                )
+            }
+            return@runCatching "${factory.name} collection point par $deliveredQty tiffin DELIVERED mark ho gaye!"
         }
 
         val batchRef = db.collection("dispatch_batches").document(batchId)
         val nowMillis = System.currentTimeMillis()
-        val message = db.runTransaction { tx ->
+        val (batchSession, batchDate, batchPartnerName, message) = db.runTransaction { tx ->
             val snap = tx.get(batchRef)
             if (!snap.exists()) throw IllegalStateException("Dispatch batch nahi mila.")
             if (snap.getString("partnerId") != verifiedUid) throw IllegalStateException("Yeh batch aapko assigned nahi hai.")
@@ -1349,11 +1464,370 @@ class PartnerRepository(
             )
             if (allDelivered) updates["completedAt"] = FieldValue.serverTimestamp()
             tx.update(batchRef, updates)
-            "${factory.name} collection point par $deliveredQty tiffin DELIVERED mark ho gaye!"
+            val bSession = snap.getString("session").orEmpty().ifBlank { activeAmPmShift }
+            val bDate = snap.getString("dateString").orEmpty().ifBlank { today }
+            val bPartner = snap.getString("partnerName").orEmpty()
+            val statusLabel = if (allDelivered) " (Poora Batch DELIVERED!)" else ""
+            listOf(bSession, bDate, bPartner, "${factory.name} par $deliveredQty tiffin DELIVERED mark ho gaye$statusLabel!")
         }.await()
 
-        message
+        // Also mark matching customer orders & active subscriptions as Completed so Customer App + Partner App + Admin CRM all update!
+        val syncedOrders = runCatching {
+            completeMatchingOrdersAndSubs(
+                partnerId = verifiedUid,
+                partnerName = batchPartnerName,
+                factoryId = factory.id,
+                factoryName = factory.name,
+                dateString = batchDate,
+                shift = batchSession,
+                codeUsed = cleanInput,
+                maxCustomers = deliveredQty.coerceAtLeast(1)
+            )
+        }.getOrDefault(emptyList())
+
+        runCatching {
+            db.collection("delivery_verification_logs").add(
+                hashMapOf(
+                    "partnerId" to verifiedUid,
+                    "customerId" to syncedOrders.firstOrNull()?.customerId.orEmpty(),
+                    "factoryId" to factory.id,
+                    "deliveryOrderId" to syncedOrders.firstOrNull()?.id.orEmpty(),
+                    "groupCode" to cleanInput,
+                    "verifiedQuantity" to deliveredQty.coerceAtLeast(1),
+                    "dateString" to batchDate,
+                    "shift" to batchSession,
+                    "result" to "SUCCESS",
+                    "failureReason" to "",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+        if (syncedOrders.isNotEmpty()) "$message (${syncedOrders.size} customer delivery synced)" else message
     }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun consumeActiveSubscriptionMeal(
+        customerId: String,
+        shift: String,
+        qty: Int,
+        today: String
+    ): Pair<Int, Int>? {
+        if (customerId.isBlank()) return null
+        return runCatching {
+            val subsSnap = db.collection("subscriptions")
+                .whereEqualTo("userId", customerId)
+                .whereEqualTo("status", "Active")
+                .get()
+                .await()
+            val targetDoc = subsSnap.documents.firstOrNull { doc ->
+                val rem = (doc.get("remainingMeals") as? Number)?.toInt() ?: 0
+                val subShift = doc.getString("shift").orEmpty()
+                val endStr = doc.getString("endDateString").orEmpty()
+                rem > 0 &&
+                    (endStr.isBlank() || endStr >= today) &&
+                    (subShift.equals("Both", true) || subShift.equals(shift, true) || subShift.isBlank())
+            } ?: return@runCatching null
+
+            db.runTransaction { tx ->
+                val fresh = tx.get(targetDoc.reference)
+                if (!fresh.exists() || !fresh.getString("status").equals("Active", true)) return@runTransaction null
+                val rem = (fresh.get("remainingMeals") as? Number)?.toInt() ?: 0
+                if (rem <= 0) return@runTransaction null
+                val cons = (fresh.get("consumedMeals") as? Number)?.toInt() ?: 0
+                val delta = qty.coerceIn(1, rem.coerceAtMost(20))
+                val nextRem = rem - delta
+                val nextCons = cons + delta
+                tx.update(
+                    fresh.reference,
+                    mapOf(
+                        "remainingMeals" to nextRem,
+                        "consumedMeals" to nextCons,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                nextRem to nextCons
+            }.await()
+        }.onFailure {
+            Log.w(TAG, "consumeActiveSubscriptionMeal skipped: ${it.message}")
+        }.getOrNull()
+    }
+
+    private suspend fun advancePartnerActiveBatch(
+        partnerId: String,
+        factoryId: String,
+        shift: String,
+        today: String,
+        qty: Int
+    ): String {
+        if (partnerId.isBlank() || qty <= 0) return ""
+        val cleanFac = factoryId.takeIf { it.isNotBlank() && it != "GENERAL" }.orEmpty()
+        val remoteMsg = runCatching {
+            val snap = db.collection("dispatch_batches")
+                .whereEqualTo("partnerId", partnerId)
+                .get()
+                .await()
+            val candidates = snap.documents.filter { doc ->
+                val st = doc.getString("status").orEmpty()
+                val d = doc.getString("dateString").orEmpty()
+                val s = doc.getString("session").orEmpty()
+                st != "DELIVERED" &&
+                    (d.isBlank() || d == today) &&
+                    (s.isBlank() || s.equals(shift, true))
+            }.sortedByDescending { (it.get("dispatchTimeMillis") as? Number)?.toLong() ?: 0L }
+
+            val targetDoc = if (cleanFac.isNotBlank()) {
+                candidates.firstOrNull { doc ->
+                    @Suppress("UNCHECKED_CAST")
+                    val ids = (doc.get("factoryIds") as? List<String>).orEmpty()
+                    cleanFac in ids
+                } ?: candidates.firstOrNull()
+            } else candidates.firstOrNull()
+
+            if (targetDoc == null) return@runCatching ""
+            val nowMillis = System.currentTimeMillis()
+            db.runTransaction { tx ->
+                val fresh = tx.get(targetDoc.reference)
+                if (!fresh.exists() || fresh.getString("status") == "DELIVERED") return@runTransaction ""
+                @Suppress("UNCHECKED_CAST")
+                val rawItems = (fresh.get("items") as? List<Map<String, Any>>).orEmpty()
+                if (rawItems.isEmpty()) return@runTransaction ""
+                var updatedOne = false
+                val updatedItems = rawItems.map { map ->
+                    val fId = map["factoryId"] as? String ?: ""
+                    val st = map["deliveryStatus"] as? String ?: "OUT_FOR_DELIVERY"
+                    val matchesTarget = !updatedOne && st != "DELIVERED" &&
+                        (cleanFac.isBlank() || fId == cleanFac || rawItems.none { (it["factoryId"] as? String) == cleanFac && (it["deliveryStatus"] as? String) != "DELIVERED" })
+                    if (matchesTarget) {
+                        updatedOne = true
+                        val rec = (map["receivedQty"] as? Number)?.toInt() ?: 0
+                        val prevDel = (map["deliveredQty"] as? Number)?.toInt() ?: 0
+                        val nextDel = if (rec > 0) (prevDel + qty).coerceAtMost(rec) else prevDel + qty
+                        val isNowDone = rec <= 0 || nextDel >= rec
+                        map.toMutableMap().apply {
+                            this["deliveredQty"] = nextDel
+                            this["missingQty"] = (rec - nextDel).coerceAtLeast(0)
+                            if (isNowDone) {
+                                this["deliveryStatus"] = "DELIVERED"
+                                this["verificationMethod"] = "CODE"
+                                this["deliveredAtMillis"] = nowMillis
+                            }
+                        }
+                    } else map
+                }
+                if (!updatedOne) return@runTransaction ""
+                val totalDel = updatedItems.sumOf { (it["deliveredQty"] as? Number)?.toInt() ?: 0 }
+                val allDone = updatedItems.all { (it["deliveryStatus"] as? String) == "DELIVERED" }
+                val updates = hashMapOf<String, Any>(
+                    "items" to updatedItems,
+                    "totalDelivered" to totalDel,
+                    "status" to if (allDone) "DELIVERED" else "PARTIALLY_DELIVERED"
+                )
+                if (allDone) updates["completedAt"] = FieldValue.serverTimestamp()
+                tx.update(fresh.reference, updates)
+                val bCode = fresh.getString("batchCode").orEmpty().ifBlank { "Batch" }
+                if (allDone) " · $bCode DELIVERED" else " · $bCode ($totalDel delivered)"
+            }.await()
+        }.onFailure {
+            Log.w(TAG, "advancePartnerActiveBatch skipped: ${it.message}")
+        }.getOrDefault("")
+
+        if (remoteMsg.isNotBlank()) return remoteMsg
+
+        // Also update local offline batch if present
+        val ctx = appContext ?: return ""
+        val localBatch = com.example.util.OfflineCodeVerifier.getLocalBatches(ctx, partnerId)
+            .firstOrNull { b ->
+                b.status != "DELIVERED" &&
+                    (b.dateString.isBlank() || b.dateString == today) &&
+                    (b.session.isBlank() || b.session.equals(shift, true)) &&
+                    (cleanFac.isBlank() || cleanFac in b.factoryIds)
+            } ?: return ""
+        val targetItem = localBatch.items.firstOrNull { it.deliveryStatus != "DELIVERED" && (cleanFac.isBlank() || it.factoryId == cleanFac) }
+            ?: localBatch.items.firstOrNull { it.deliveryStatus != "DELIVERED" }
+            ?: return ""
+        val nextDel = (targetItem.deliveredQty + qty).coerceAtMost(targetItem.receivedQty.coerceAtLeast(1))
+        if (nextDel >= targetItem.receivedQty) {
+            com.example.util.OfflineCodeVerifier.updateLocalBatchFactoryDelivered(
+                ctx, localBatch.id, targetItem.factoryId, nextDel, 0, "", "CODE"
+            )
+            return " · ${localBatch.batchCode} DELIVERED"
+        }
+        return ""
+    }
+
+    private suspend fun completeMatchingOrdersAndSubs(
+        partnerId: String,
+        partnerName: String,
+        factoryId: String,
+        factoryName: String,
+        dateString: String,
+        shift: String,
+        codeUsed: String,
+        maxCustomers: Int,
+        candidateOrders: List<DeliveryOrder> = emptyList()
+    ): List<DeliveryOrder> {
+        val completed = mutableListOf<DeliveryOrder>()
+        val cleanFac = factoryId.takeIf { it.isNotBlank() && it != "GENERAL" }.orEmpty()
+        val processedCustomerIds = mutableSetOf<String>()
+
+        // Pass 1: Update any existing uncompleted delivery_orders for today & shift
+        val existingPending = runCatching {
+            val docs = if (cleanFac.isNotBlank()) {
+                db.collection("delivery_orders")
+                    .whereEqualTo("factoryId", cleanFac)
+                    .get().await().documents
+            } else {
+                db.collection("delivery_orders")
+                    .whereEqualTo("assignedPartnerId", partnerId)
+                    .get().await().documents
+            }
+            val parsed = docs.mapNotNull { it.toObject(DeliveryOrder::class.java) }
+            (parsed + candidateOrders).distinctBy { it.id }
+                .filter { o ->
+                    o.id.isNotBlank() &&
+                        (o.dateString.isBlank() || o.dateString == dateString) &&
+                        o.shift.equals(shift, true) &&
+                        (cleanFac.isBlank() || o.factoryId.isBlank() || o.factoryId == cleanFac)
+                }
+        }.getOrDefault(candidateOrders.filter {
+            it.id.isNotBlank() && (it.dateString.isBlank() || it.dateString == dateString) && it.shift.equals(shift, true)
+        })
+
+        // Record customers already marked completed today for this shift to avoid double meal deduction
+        existingPending.filter { it.status.equals("Completed", true) && it.customerId.isNotBlank() }
+            .forEach { processedCustomerIds.add(it.customerId) }
+
+        val toUpdate = existingPending.filter {
+            !it.status.equals("Completed", true) &&
+                it.subscriptionActive && !it.holidayApproved && !it.codeExpired
+        }.take(maxCustomers.coerceAtLeast(1))
+
+        for (order in toUpdate) {
+            val ok = runCatching {
+                db.collection("delivery_orders").document(order.id).update(
+                    mapOf(
+                        "status" to "Completed",
+                        "assignedPartnerId" to partnerId,
+                        "partnerName" to partnerName.ifBlank { order.partnerName },
+                        "completedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                val qty = order.quantity.coerceAtLeast(1)
+                if (order.customerId.isNotBlank()) {
+                    processedCustomerIds.add(order.customerId)
+                    consumeActiveSubscriptionMeal(order.customerId, shift, qty, dateString)
+                }
+                completed.add(
+                    order.copy(
+                        status = "Completed",
+                        assignedPartnerId = partnerId,
+                        partnerName = partnerName.ifBlank { order.partnerName },
+                        completedAt = Date()
+                    )
+                )
+            }
+        }
+
+        // Pass 2: If fewer orders than maxCustomers, create deterministic Completed orders from Active subscriptions
+        val remainingSlots = (maxCustomers - completed.size).coerceAtLeast(0)
+        if (remainingSlots > 0) {
+            val activeSubs = runCatching {
+                db.collection("subscriptions")
+                    .whereEqualTo("status", "Active")
+                    .get().await().documents
+                    .mapNotNull { it.toObject(CustomerSubscription::class.java) }
+                    .filter { sub ->
+                        sub.userId.isNotBlank() &&
+                            sub.userId !in processedCustomerIds &&
+                            sub.remainingMeals > 0 &&
+                            (sub.endDateString.isBlank() || sub.endDateString >= dateString) &&
+                            (sub.shift.equals("Both", true) || sub.shift.equals(shift, true) || sub.shift.isBlank()) &&
+                            (cleanFac.isBlank() || sub.beneficiaryFactoryId.isBlank() || sub.beneficiaryFactoryId == cleanFac)
+                    }
+                    .sortedByDescending { if (cleanFac.isNotBlank() && it.beneficiaryFactoryId == cleanFac) 1 else 0 }
+            }.getOrDefault(emptyList())
+
+            for (sub in activeSubs.take(remainingSlots)) {
+                val detOrderId = "auto_${sub.userId}_${dateString}_${shift}"
+                val orderRef = db.collection("delivery_orders").document(detOrderId)
+                val alreadyExists = runCatching {
+                    val s = orderRef.get().await()
+                    s.exists() && s.getString("status").equals("Completed", true)
+                }.getOrDefault(false)
+                if (alreadyExists) {
+                    processedCustomerIds.add(sub.userId)
+                    continue
+                }
+                val qty = sub.mealQuantity.coerceIn(1, sub.remainingMeals.coerceAtLeast(1)).coerceAtMost(20)
+                val resolvedFacId = cleanFac.ifBlank { sub.beneficiaryFactoryId.ifBlank { "GENERAL" } }
+                val resolvedFacName = factoryName.ifBlank { sub.beneficiaryFactoryName }
+                val custName = sub.beneficiaryName.ifBlank { "Customer" }
+                val payload = hashMapOf<String, Any>(
+                    "customerId" to sub.userId,
+                    "bookedByUserId" to sub.userId,
+                    "customerName" to custName,
+                    "customerPhone" to sub.beneficiaryPhone,
+                    "customerAddress" to sub.beneficiaryAddress,
+                    "beneficiaryName" to custName,
+                    "beneficiaryPhone" to sub.beneficiaryPhone,
+                    "factoryId" to resolvedFacId,
+                    "factory" to resolvedFacName,
+                    "gate" to "",
+                    "shift" to shift,
+                    "mealDetails" to sub.planName,
+                    "quantity" to qty,
+                    "groupCode" to codeUsed,
+                    "verificationCode" to codeUsed,
+                    "assignedPartnerId" to partnerId,
+                    "partnerName" to partnerName.ifBlank { "Delivery Partner" },
+                    "status" to "Completed",
+                    "codeExpired" to false,
+                    "subscriptionActive" to true,
+                    "holidayApproved" to false,
+                    "dateString" to dateString,
+                    "date" to FieldValue.serverTimestamp(),
+                    "completedAt" to FieldValue.serverTimestamp()
+                )
+                val createdOk = runCatching {
+                    orderRef.set(payload).await()
+                    true
+                }.onFailure { err ->
+                    Log.w(TAG, "Auto delivery_order create failed: ${err.message}")
+                }.getOrDefault(false)
+                if (createdOk) {
+                    processedCustomerIds.add(sub.userId)
+                    consumeActiveSubscriptionMeal(sub.userId, shift, qty, dateString)
+                    completed.add(
+                        DeliveryOrder(
+                            id = detOrderId,
+                            customerId = sub.userId,
+                            customerName = custName,
+                            customerPhone = sub.beneficiaryPhone,
+                            customerAddress = sub.beneficiaryAddress,
+                            factoryId = resolvedFacId,
+                            factory = resolvedFacName,
+                            shift = shift,
+                            mealDetails = sub.planName,
+                            quantity = qty,
+                            groupCode = codeUsed,
+                            verificationCode = codeUsed,
+                            assignedPartnerId = partnerId,
+                            partnerName = partnerName.ifBlank { "Delivery Partner" },
+                            status = "Completed",
+                            subscriptionActive = true,
+                            dateString = dateString,
+                            date = Date(),
+                            completedAt = Date()
+                        )
+                    )
+                }
+            }
+        }
+        return completed
+    }
 
     suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)

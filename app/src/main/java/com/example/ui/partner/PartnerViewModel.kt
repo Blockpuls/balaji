@@ -109,6 +109,22 @@ class PartnerViewModel(
         .flatMapLatest { ids -> repository.observeFactoryOrders(ids) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _localCompletedOrders = MutableStateFlow<List<DeliveryOrder>>(emptyList())
+
+    val allOrders: StateFlow<List<DeliveryOrder>> = kotlinx.coroutines.flow.combine(
+        assignedOrders,
+        factoryOrders,
+        _localCompletedOrders
+    ) { assigned, factory, localDone ->
+        (localDone + assigned + factory)
+            .groupBy { it.id.ifBlank { "${it.customerId}_${it.dateString}_${it.shift}" } }
+            .values
+            .map { group ->
+                group.firstOrNull { it.status.equals("Completed", true) } ?: group.first()
+            }
+            .sortedByDescending { it.completedAt ?: it.date }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private val _unlockedDispatchCode = MutableStateFlow("")
     val unlockedDispatchCode: StateFlow<String> = _unlockedDispatchCode.asStateFlow()
 
@@ -158,6 +174,15 @@ class PartnerViewModel(
             val res = repository.verifyAndCompleteDelivery(userId, orderId, code, expectedShift, hint)
             _banner.value = res.fold(
                 onSuccess = { msg ->
+                    if (hint != null) {
+                        _localCompletedOrders.value = listOf(
+                            hint.copy(
+                                status = "Completed",
+                                assignedPartnerId = userId,
+                                completedAt = java.util.Date()
+                            )
+                        ) + _localCompletedOrders.value.filterNot { it.id == hint.id }
+                    }
                     _localVerificationLogs.value = listOf(
                         VerificationLog(
                             id = "local_${System.currentTimeMillis()}",
@@ -274,11 +299,18 @@ class PartnerViewModel(
             val res = repository.verifyRapidCodeOrBatch(userId, partnerName, factoryId, shift, code, candidates)
             res.fold(
                 onSuccess = { outcome ->
+                    if (outcome.completedOrders.isNotEmpty()) {
+                        val doneIds = outcome.completedOrders.map { it.id }.toSet()
+                        _localCompletedOrders.value = outcome.completedOrders +
+                            _localCompletedOrders.value.filterNot { it.id in doneIds }
+                    }
                     _localVerificationLogs.value = listOf(
                         VerificationLog(
                             id = "local_${System.currentTimeMillis()}",
                             partnerId = userId,
-                            factoryId = factoryId,
+                            customerId = outcome.completedOrders.firstOrNull()?.customerId.orEmpty(),
+                            factoryId = outcome.completedOrders.firstOrNull()?.factoryId?.ifBlank { factoryId } ?: factoryId,
+                            deliveryOrderId = outcome.completedOrders.firstOrNull()?.id.orEmpty(),
                             groupCode = code.trim().uppercase(),
                             verifiedQuantity = outcome.totalQuantity,
                             dateString = com.example.util.TimeAndUpiUtils.todayIstDateString(),

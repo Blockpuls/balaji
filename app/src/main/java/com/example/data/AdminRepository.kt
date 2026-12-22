@@ -786,6 +786,8 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "verifiedAt" to FieldValue.serverTimestamp()
                 )
             )
+            val fallbackFactoryId = buyerSnap.getString("factoryId").orEmpty()
+            val fallbackFactoryName = buyerSnap.getString("factoryName").orEmpty()
             tx.set(
                 subRef,
                 hashMapOf(
@@ -807,11 +809,11 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     "mealQuantity" to qty,
                     "totalPayable" to payment.amount,
                     "referralRewardSnapshot" to referralRewardAmount,
-                    "beneficiaryName" to payment.beneficiaryName,
-                    "beneficiaryPhone" to payment.beneficiaryPhone,
-                    "beneficiaryFactoryId" to payment.beneficiaryFactoryId,
-                    "beneficiaryFactoryName" to payment.beneficiaryFactoryName,
-                    "beneficiaryAddress" to payment.beneficiaryAddress,
+                    "beneficiaryName" to payment.beneficiaryName.ifBlank { buyerName },
+                    "beneficiaryPhone" to payment.beneficiaryPhone.ifBlank { buyerSnap.getString("phone").orEmpty() },
+                    "beneficiaryFactoryId" to payment.beneficiaryFactoryId.ifBlank { fallbackFactoryId },
+                    "beneficiaryFactoryName" to payment.beneficiaryFactoryName.ifBlank { fallbackFactoryName },
+                    "beneficiaryAddress" to payment.beneficiaryAddress.ifBlank { buyerSnap.getString("address").orEmpty() },
                     "universalCodeId" to payment.universalCodeId,
                     "holidayRules" to (matchingPlan?.holidayRules ?: ""),
                     "morningTiming" to (matchingPlan?.morningTiming ?: "12:30 PM – 2:00 PM"),

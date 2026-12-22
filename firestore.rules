@@ -166,10 +166,26 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
-    // Subscriptions: Customer reads own; Admin manages (no hard deletes).
+    // Subscriptions: Customer reads own; active Partner reads Active subs & strictly decrements delivered meals; Admin manages (no hard deletes).
     match /subscriptions/{subId} {
-      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create, update: if isSuperAdmin();
+      allow read: if isSuperAdmin() || isActiveDeliveryPartner() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        resource.data.status == 'Active' &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'remainingMeals', 'consumedMeals', 'updatedAt'
+        ]) &&
+        request.resource.data.consumedMeals is number &&
+        request.resource.data.remainingMeals is number &&
+        request.resource.data.remainingMeals >= 0 &&
+        request.resource.data.consumedMeals > resource.data.get('consumedMeals', 0) &&
+        (request.resource.data.consumedMeals - resource.data.get('consumedMeals', 0)) <= 20 &&
+        (request.resource.data.consumedMeals - resource.data.get('consumedMeals', 0)) ==
+          (resource.data.get('remainingMeals', 0) - request.resource.data.remainingMeals)
+      );
       allow delete: if false;
     }
 
@@ -203,7 +219,19 @@ service cloud.firestore {
           ))
         )
       );
-      allow create: if isSuperAdmin();
+      allow create: if isSuperAdmin() || (
+        isActiveDeliveryPartner() &&
+        request.resource.data.assignedPartnerId == request.auth.uid &&
+        request.resource.data.status == 'Completed' &&
+        request.resource.data.customerId is string &&
+        request.resource.data.customerId.size() > 0 &&
+        request.resource.data.shift in ['Morning', 'Evening'] &&
+        request.resource.data.dateString is string &&
+        request.resource.data.dateString.size() == 10 &&
+        request.resource.data.quantity is number &&
+        request.resource.data.quantity >= 1 &&
+        request.resource.data.quantity <= 20
+      );
       allow update: if isSuperAdmin() || (
         isActiveDeliveryPartner() &&
         (

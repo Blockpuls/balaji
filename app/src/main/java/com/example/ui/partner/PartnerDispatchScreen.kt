@@ -749,8 +749,8 @@ private fun FactoryBulkDropDialog(
                             codeInput = incoming.uppercase()
                         }
                     },
-                    label = { Text("Factory QR / Verification Code *") },
-                    supportingText = { Text("Factory QR (${DispatchUtils.factoryBulkCode(factory).take(4)}****) ya matching customer order code scan/type karein.") },
+                    label = { Text("4-Digit Code / Factory QR *") },
+                    supportingText = { Text("Active ${com.example.util.TimeAndUpiUtils.currentAmPmShift()} 4-digit code, Factory QR (${DispatchUtils.factoryBulkCode(factory).take(4)}****), ya order code dalein.") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -782,7 +782,7 @@ private fun FactoryBulkDropDialog(
                     )
                 }
                 Text(
-                    text = "Note: Factory drop mark hone se sirf 'Delivered at Factory' update hoga; individual customer collection alag verify hota hai.",
+                    text = "Confirm Drop hone par Batch, matching Customer Deliveries, Meal Count aur Admin CRM sab real-time me update honge.",
                     style = MaterialTheme.typography.labelSmall,
                     color = InkTertiary
                 )

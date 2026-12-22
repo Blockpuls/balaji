@@ -86,7 +86,7 @@ fun PartnerRapidScannerScreen(
 ) {
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
-    var selectedShift by remember { mutableStateOf("Morning") }
+    var selectedShift by remember { mutableStateOf(TimeAndUpiUtils.currentAmPmShift()) }
     var codeInput by remember { mutableStateOf("") }
     var lastScannedToken by remember { mutableStateOf("") }
     var lastScannedTimeMs by remember { mutableStateOf(0L) }

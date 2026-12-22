@@ -462,7 +462,9 @@ fun CustomerTodayTiffinScreen(
     activeSub: CustomerSubscription?,
     onBack: () -> Unit,
     onOpenHistory: () -> Unit,
-    onViewPlans: () -> Unit = {}
+    onViewPlans: () -> Unit = {},
+    userId: String = "",
+    profile: UserProfile? = null
 ) {
     val today = remember { CustomerRepository.todayDateString() }
     val todaysOrders = deliveries.filter {
@@ -512,11 +514,70 @@ fun CustomerTodayTiffinScreen(
             }
 
             if (todaysOrders.isEmpty()) {
-                CustomerEmptyState(
-                    Icons.Outlined.LunchDining,
-                    "No delivery scheduled yet",
-                    "Today's Morning/Evening delivery assignments and your 6-digit verification code will sync here automatically from Admin & Delivery Partner."
-                )
+                val effectiveUid = userId.ifBlank { profile?.uid.orEmpty() }
+                if (effectiveUid.isNotBlank()) {
+                    val todayIst = remember { com.example.util.TimeAndUpiUtils.todayIstDateString() }
+                    listOf("Morning", "Evening").forEach { shift ->
+                        val otp = remember(effectiveUid, todayIst, shift) {
+                            com.example.util.OfflineCodeVerifier.generateCustomerDailyOtp(effectiveUid, todayIst, shift)
+                        }
+                        val qrToken = remember(effectiveUid, todayIst, shift) {
+                            com.example.util.OfflineCodeVerifier.generateCustomerSignedToken(effectiveUid, todayIst, shift)
+                        }
+                        HairlineCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            borderColor = EmeraldPrimary.copy(alpha = 0.45f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("$shift Delivery Code", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    SoftTag("READY", TagMintBg, TagMintFg)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("6-Digit OTP", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                        Text(
+                                            text = otp,
+                                            style = MaterialTheme.typography.displaySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DeepForest
+                                        )
+                                        Text(
+                                            text = "QR Token: $qrToken",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldDarkText,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Delivery boy ko yeh code ya QR dikhayein — bina internet/Firebase ke bhi verify hoga.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    DeliveryQrCodeView(code = qrToken)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    CustomerEmptyState(
+                        Icons.Outlined.LunchDining,
+                        "No delivery scheduled yet",
+                        "Today's Morning/Evening delivery assignments and your 6-digit verification code will sync here automatically from Admin & Delivery Partner."
+                    )
+                }
             } else {
                 todaysOrders.forEach { order ->
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {

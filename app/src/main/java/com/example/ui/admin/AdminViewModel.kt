@@ -13,7 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
+class AdminViewModel(
+    private val repo: AdminRepository,
+    private val appContext: Context? = null
+) : ViewModel() {
 
     val users: StateFlow<List<UserProfile>> = repo.observeUsers().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val partners: StateFlow<List<DeliveryPartnerProfile>> = repo.observePartners().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -54,6 +57,11 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
 
     private val _dispatchCodeError = MutableStateFlow<String?>(null)
     val dispatchCodeError: StateFlow<String?> = _dispatchCodeError.asStateFlow()
+
+    private val _localDispatchCode = MutableStateFlow<DispatchCodeRecord?>(
+        appContext?.let { com.example.util.OfflineCodeVerifier.getOrInitAdminDispatchCode(it) }
+    )
+    val localDispatchCode: StateFlow<DispatchCodeRecord?> = _localDispatchCode.asStateFlow()
 
     private var isCheckingDispatchCode = false
 
@@ -216,6 +224,18 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
         }
 
     fun rotateDispatchCode(validityHours: Int = 12) {
+        val ctx = appContext
+        if (ctx != null) {
+            val localRec = com.example.util.OfflineCodeVerifier.rotateAdminDispatchCode(ctx)
+            _localDispatchCode.value = localRec
+            _dispatchCodeError.value = null
+            _banner.value = ActionBanner("New Dispatch Code ready: ${localRec.activeCode}")
+            // Best-effort silent cloud sync (never blocks or shows error if Firestore rules aren't deployed)
+            viewModelScope.launch {
+                repo.generateAndRotateDispatchCode(validityHours, forcedCode = localRec.activeCode)
+            }
+            return
+        }
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
@@ -236,6 +256,22 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
     }
 
     fun ensureFreshDispatchCode() {
+        val ctx = appContext
+        if (ctx != null) {
+            val localRec = com.example.util.OfflineCodeVerifier.getOrInitAdminDispatchCode(ctx)
+            _localDispatchCode.value = localRec
+            _dispatchCodeError.value = null
+            if (isCheckingDispatchCode) return
+            viewModelScope.launch {
+                isCheckingDispatchCode = true
+                // Best-effort background sync to Firestore without blocking the local code
+                runCatching {
+                    repo.generateAndRotateDispatchCode(12, forcedCode = localRec.activeCode)
+                }
+                isCheckingDispatchCode = false
+            }
+            return
+        }
         if (isCheckingDispatchCode) return
         viewModelScope.launch {
             isCheckingDispatchCode = true
@@ -266,7 +302,9 @@ class AdminViewModel(private val repo: AdminRepository) : ViewModel() {
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            AdminViewModel(AdminRepository(context.applicationContext)) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            val appCtx = context.applicationContext
+            return AdminViewModel(AdminRepository(appCtx), appCtx) as T
+        }
     }
 }

@@ -257,12 +257,12 @@ fun AdminDispatchScreen(
                             )
                         }
                         SoftTag(
-                            text = if (dispatchCodeError != null && !isCodeUsable) "ERROR" else "ONE-TIME",
+                            text = if (dispatchCodeError != null && !isCodeUsable) "ERROR" else "READY",
                             backgroundColor = if (dispatchCodeError != null && !isCodeUsable) ErrorRedSoft else TagMintBg,
                             contentColor = if (dispatchCodeError != null && !isCodeUsable) ErrorRed else TagMintFg
                         )
                     }
-                    if (dispatchCodeError != null) {
+                    if (dispatchCodeError != null && !isCodeUsable) {
                         Text(
                             text = dispatchCodeError,
                             style = MaterialTheme.typography.bodySmall,
@@ -271,10 +271,7 @@ fun AdminDispatchScreen(
                         )
                     }
                     Text(
-                        text = buildString {
-                            append("Expires: ${DispatchUtils.formatDateTime(activeDispatchCode?.expiresAtMillis ?: 0L)}")
-                            append(" · Single batch only · Auto-rotates after use.")
-                        },
+                        text = "Expires: ${DispatchUtils.formatDateTime(activeDispatchCode?.expiresAtMillis ?: 0L)} · Partner app me offline/online turant verify hota hai.",
                         style = MaterialTheme.typography.labelSmall,
                         color = EmeraldDarkText
                     )

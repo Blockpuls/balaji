@@ -1400,7 +1400,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
         } else t
     }
 
-    suspend fun generateAndRotateDispatchCode(validityHours: Int = 12): Result<String> = runCatching {
+    suspend fun generateAndRotateDispatchCode(validityHours: Int = 12, forcedCode: String? = null): Result<String> = runCatching {
         val admin = requireSuperAdmin()
         val activeRef = db.collection("dispatch_codes").document("active")
         val existingSnap = try {
@@ -1412,8 +1412,11 @@ class AdminRepository(private val db: FirebaseFirestore) {
         val previousCode = existingSnap.getString("activeCode").orEmpty().trim().uppercase(Locale.US)
         val nextVersion = ((existingSnap.get("version") as? Number)?.toInt() ?: 0) + 1
 
-        var newCode = com.example.util.DispatchUtils.generateSecureDispatchCode(8)
-        if (newCode == previousCode) newCode = com.example.util.DispatchUtils.generateSecureDispatchCode(8)
+        var newCode = forcedCode?.trim()?.uppercase(Locale.US).takeIf { !it.isNullOrBlank() }
+            ?: com.example.util.DispatchUtils.generateSecureDispatchCode(8)
+        if (forcedCode.isNullOrBlank() && newCode == previousCode) {
+            newCode = com.example.util.DispatchUtils.generateSecureDispatchCode(8)
+        }
         val expiresAt = System.currentTimeMillis() + (validityHours.coerceIn(1, 48) * 3_600_000L)
 
         val batch = db.batch()

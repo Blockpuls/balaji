@@ -171,7 +171,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     activeSub = activeSub,
                     onBack = { route = CustomerRoute.HOME },
                     onOpenHistory = { route = CustomerRoute.DELIVERY_HISTORY },
-                    onViewPlans = { route = CustomerRoute.SUBSCRIPTIONS }
+                    onViewPlans = { route = CustomerRoute.SUBSCRIPTIONS },
+                    userId = userId,
+                    profile = profile
                 )
                 CustomerRoute.DELIVERY_HISTORY -> CustomerDeliveryHistoryScreen(
                     deliveries = deliveries,

@@ -19,9 +19,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class PartnerRepository(private val db: FirebaseFirestore) {
+class PartnerRepository(
+    private val db: FirebaseFirestore,
+    private val appContext: Context? = null
+) {
 
-    constructor(context: Context) : this(Repository.getFirestore(context))
+    constructor(context: Context) : this(Repository.getFirestore(context), context.applicationContext)
 
     private fun requireUserId(expectedUid: String): String {
         val authUid = Firebase.auth.currentUser?.uid
@@ -283,10 +286,24 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                     reject("Verification code has expired. Contact Admin.")
                 }
                 if (storedCode.isEmpty()) {
-                    reject("No verification code is configured for this order yet.")
+                    val offlineOk = appContext != null &&
+                        com.example.util.OfflineCodeVerifier.matchesCustomerCode(cleanInput, customerId, orderDate.ifBlank { today }, orderShift)
+                    if (!offlineOk) {
+                        reject("No verification code is configured for this order yet.")
+                    }
+                } else if (cleanInput != storedCode) {
+                    val offlineOk = appContext != null &&
+                        com.example.util.OfflineCodeVerifier.matchesCustomerCode(cleanInput, customerId, orderDate.ifBlank { today }, orderShift)
+                    if (!offlineOk) {
+                        reject("Invalid delivery code / QR token. Please re-check with the customer.")
+                    }
                 }
-                if (cleanInput != storedCode) {
-                    reject("Invalid delivery code / QR token. Please re-check with the customer.")
+                if (appContext != null) {
+                    val usedKey = "ORD:${orderId}:${orderDate.ifBlank { today }}:$orderShift"
+                    if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(appContext, usedKey)) {
+                        reject("This delivery code has already been verified on this device.")
+                    }
+                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(appContext, usedKey)
                 }
 
                 transaction.update(
@@ -507,6 +524,33 @@ class PartnerRepository(private val db: FirebaseFirestore) {
             }
 
             if (matchedDocs.isEmpty()) {
+                // Offline fallback: verify self-signed Customer QR token (BT-M/E-TAG4-SIG6) even without Firestore order docs
+                val ctx = appContext
+                if (ctx != null) {
+                    val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
+                        rawInput = cleanInput,
+                        dateIst = today,
+                        expectedShift = selectedShift
+                    )
+                    if (tokenOk) {
+                        val usedKey = "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                        if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                            return Result.failure(IllegalStateException("Duplicate scan blocked: yeh QR code pehle hi verify ho chuka hai."))
+                        }
+                        com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                        return Result.success(
+                            RapidVerifyOutcome(
+                                totalQuantity = 1,
+                                items = listOf(BeneficiaryLineItem(label = "Customer #$tokenInfo", quantity = 1)),
+                                shift = tokenShift,
+                                factoryName = selectedFactoryId,
+                                message = "Offline Verified! ($tokenShift · Customer #$tokenInfo · Qty 1)"
+                            )
+                        )
+                    } else if (tokenInfo.isNotBlank()) {
+                        return Result.failure(IllegalStateException(tokenInfo))
+                    }
+                }
                 val rej = VerificationRejectedException(
                     reason = "Code '$cleanInput' is factory me match nahi hua.",
                     factoryId = selectedFactoryId,
@@ -630,6 +674,33 @@ class PartnerRepository(private val db: FirebaseFirestore) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            // If Firestore query failed (offline / rules), still allow valid standalone signed QR token BT-M/E-...
+            val ctx = appContext
+            if (ctx != null) {
+                val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
+                    rawInput = cleanInput,
+                    dateIst = today,
+                    expectedShift = selectedShift
+                )
+                if (tokenOk) {
+                    val usedKey = "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                    if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                        return Result.failure(IllegalStateException("Duplicate scan blocked: yeh QR code pehle hi verify ho chuka hai."))
+                    }
+                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                    return Result.success(
+                        RapidVerifyOutcome(
+                            totalQuantity = 1,
+                            items = listOf(BeneficiaryLineItem(label = "Customer #$tokenInfo", quantity = 1)),
+                            shift = tokenShift,
+                            factoryName = selectedFactoryId,
+                            message = "Offline Verified! ($tokenShift · Customer #$tokenInfo · Qty 1)"
+                        )
+                    )
+                } else if (tokenInfo.isNotBlank()) {
+                    return Result.failure(IllegalStateException(tokenInfo))
+                }
+            }
             Log.w(TAG, "Rapid verify failed: ${e.message}")
             Result.failure(IllegalStateException(e.message ?: "Verification failed."))
         }
@@ -699,10 +770,18 @@ class PartnerRepository(private val db: FirebaseFirestore) {
             firestore.collection("dispatch_batches").whereEqualTo("partnerId", uid)
         }
 
-    /** Checks if an entered random one-time dispatch code is currently valid without consuming it yet. */
+    /** Checks if an entered dispatch code is valid (offline HMAC first, then Firestore fallback) without consuming it yet. */
     suspend fun validateDispatchCode(inputCode: String): Result<String> = runCatching {
         val clean = inputCode.trim().uppercase(Locale.US)
         require(clean.length >= 6) { "Sahi Dispatch Code enter karein (Admin se prapt)." }
+        val ctx = appContext
+        if (ctx != null) {
+            val (ok, msgOrCode) = com.example.util.OfflineCodeVerifier.isValidOfflineDispatchCode(ctx, clean)
+            if (ok) return@runCatching msgOrCode
+            if (msgOrCode.contains("pehle hi use", ignoreCase = true)) {
+                throw IllegalStateException(msgOrCode)
+            }
+        }
         val snap = db.collection("dispatch_code_slots").document(clean).get().await()
         require(snap.exists()) { "Invalid Dispatch Code. Kripya Admin se naya active code lein." }
         val active = snap.getBoolean("active") ?: false
@@ -747,105 +826,140 @@ class PartnerRepository(private val db: FirebaseFirestore) {
         val sessionTag = if (session.equals("Morning", true)) "M" else "E"
         val shortBatchCode = "BT-${today.replace("-", "")}-$sessionTag-${batchRef.id.take(4).uppercase(Locale.US)}"
 
-        val created = db.runTransaction { tx ->
-            val codeSnap = tx.get(codeRef)
-            val partnerSnap = tx.get(partnerRef)
-            if (!partnerSnap.exists()) throw IllegalStateException("Partner profile Admin dwara initialize nahi hai.")
-            val pStatus = partnerSnap.getString("status").orEmpty()
-            if (!pStatus.equals("Active", ignoreCase = true)) {
-                throw IllegalStateException("Aapka Partner account $pStatus hai. Dispatch blocked.")
-            }
-            @Suppress("UNCHECKED_CAST")
-            val assignedIds = ((partnerSnap.get("assignedFactoryIds") as? List<String>).orEmpty() +
-                listOfNotNull(partnerSnap.getString("assignedFactoryId")?.takeIf { it.isNotBlank() }))
-                .filter { it.isNotBlank() }.toSet()
-            @Suppress("UNCHECKED_CAST")
-            val disabledIds = (partnerSnap.get("disabledFactoryIds") as? List<String>).orEmpty().toSet()
+        val ctx = appContext
+        val offlineValid = ctx != null && com.example.util.OfflineCodeVerifier.isValidOfflineDispatchCode(ctx, cleanCode).first
+        if (ctx != null && com.example.util.OfflineCodeVerifier.isDispatchCodeUsedLocally(ctx, cleanCode)) {
+            throw IllegalStateException("Yeh Dispatch Code pehle hi use ho chuka hai. Admin se naya code lein.")
+        }
 
-            validEntries.forEach { item ->
-                if (item.factoryId !in assignedIds) {
-                    throw IllegalStateException("Factory '${item.factoryName}' aapko assigned nahi hai.")
-                }
-                if (item.factoryId in disabledIds) {
-                    throw IllegalStateException("Factory '${item.factoryName}' Admin dwara temporarily disabled hai.")
-                }
-            }
-
-            if (!codeSnap.exists()) throw IllegalStateException("Invalid Dispatch Code.")
-            val isActive = codeSnap.getBoolean("active") ?: false
-            val isUsed = codeSnap.getBoolean("used") ?: true
-            val expires = (codeSnap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
-            if (isUsed || !isActive) {
-                throw IllegalStateException("Yeh Dispatch Code pehle hi istemal ho chuka hai. Admin se naya code lein.")
-            }
-            if (expires > 0L && expires <= nowMillis) {
-                throw IllegalStateException("Yeh Dispatch Code expire ho gaya hai.")
-            }
-
-            val normalizedItems = validEntries.map { item ->
-                item.copy(
-                    shortageQty = (item.expectedQty - item.receivedQty).coerceAtLeast(0),
-                    deliveredQty = 0,
-                    missingQty = 0,
-                    shortReason = "",
-                    deliveryStatus = "OUT_FOR_DELIVERY",
-                    verificationMethod = "",
-                    deliveredAtMillis = 0L
-                )
-            }
-            val totalExp = normalizedItems.sumOf { it.expectedQty }
-            val totalRec = normalizedItems.sumOf { it.receivedQty }
-            val totalShort = normalizedItems.sumOf { it.shortageQty }
-            val facIds = normalizedItems.map { it.factoryId }.distinct()
-
-            tx.update(
-                codeRef,
-                mapOf(
-                    "used" to true,
-                    "active" to false,
-                    "usedByPartnerId" to verifiedUid,
-                    "usedByPartnerName" to partnerName.trim(),
-                    "batchId" to batchRef.id,
-                    "usedAt" to FieldValue.serverTimestamp()
-                )
+        val normalizedItemsFallback = validEntries.map { item ->
+            item.copy(
+                shortageQty = (item.expectedQty - item.receivedQty).coerceAtLeast(0),
+                deliveredQty = 0,
+                missingQty = 0,
+                shortReason = "",
+                deliveryStatus = "OUT_FOR_DELIVERY",
+                verificationMethod = "",
+                deliveredAtMillis = 0L
             )
-            val batchPayload = hashMapOf(
-                "batchCode" to shortBatchCode,
-                "partnerId" to verifiedUid,
-                "partnerName" to partnerName.trim(),
-                "dateString" to today,
-                "session" to session,
-                "dispatchTimeMillis" to nowMillis,
-                "status" to "OUT_FOR_DELIVERY",
-                "factoryIds" to facIds,
-                "items" to normalizedItems.map { i ->
-                    hashMapOf(
-                        "factoryId" to i.factoryId,
-                        "factoryName" to i.factoryName,
-                        "collectionPoint" to i.collectionPoint,
-                        "expectedQty" to i.expectedQty,
-                        "receivedQty" to i.receivedQty,
-                        "shortageQty" to i.shortageQty,
-                        "deliveredQty" to 0,
-                        "missingQty" to 0,
-                        "shortReason" to "",
-                        "deliveryStatus" to "OUT_FOR_DELIVERY",
-                        "verificationMethod" to "",
-                        "deliveredAtMillis" to 0L
+        }
+
+        val created = try {
+            db.runTransaction { tx ->
+                val codeSnap = tx.get(codeRef)
+                val partnerSnap = tx.get(partnerRef)
+                if (!partnerSnap.exists()) throw IllegalStateException("Partner profile Admin dwara initialize nahi hai.")
+                val pStatus = partnerSnap.getString("status").orEmpty()
+                if (!pStatus.equals("Active", ignoreCase = true)) {
+                    throw IllegalStateException("Aapka Partner account $pStatus hai. Dispatch blocked.")
+                }
+                @Suppress("UNCHECKED_CAST")
+                val assignedIds = ((partnerSnap.get("assignedFactoryIds") as? List<String>).orEmpty() +
+                    listOfNotNull(partnerSnap.getString("assignedFactoryId")?.takeIf { it.isNotBlank() }))
+                    .filter { it.isNotBlank() }.toSet()
+                @Suppress("UNCHECKED_CAST")
+                val disabledIds = (partnerSnap.get("disabledFactoryIds") as? List<String>).orEmpty().toSet()
+
+                validEntries.forEach { item ->
+                    if (item.factoryId !in assignedIds) {
+                        throw IllegalStateException("Factory '${item.factoryName}' aapko assigned nahi hai.")
+                    }
+                    if (item.factoryId in disabledIds) {
+                        throw IllegalStateException("Factory '${item.factoryName}' Admin dwara temporarily disabled hai.")
+                    }
+                }
+
+                if (!codeSnap.exists()) throw IllegalStateException("Invalid Dispatch Code.")
+                val isActive = codeSnap.getBoolean("active") ?: false
+                val isUsed = codeSnap.getBoolean("used") ?: true
+                val expires = (codeSnap.get("expiresAtMillis") as? Number)?.toLong() ?: 0L
+                if (isUsed || !isActive) {
+                    throw IllegalStateException("Yeh Dispatch Code pehle hi istemal ho chuka hai. Admin se naya code lein.")
+                }
+                if (expires > 0L && expires <= nowMillis) {
+                    throw IllegalStateException("Yeh Dispatch Code expire ho gaya hai.")
+                }
+
+                val totalExp = normalizedItemsFallback.sumOf { it.expectedQty }
+                val totalRec = normalizedItemsFallback.sumOf { it.receivedQty }
+                val totalShort = normalizedItemsFallback.sumOf { it.shortageQty }
+                val facIds = normalizedItemsFallback.map { it.factoryId }.distinct()
+
+                tx.update(
+                    codeRef,
+                    mapOf(
+                        "used" to true,
+                        "active" to false,
+                        "usedByPartnerId" to verifiedUid,
+                        "usedByPartnerName" to partnerName.trim(),
+                        "batchId" to batchRef.id,
+                        "usedAt" to FieldValue.serverTimestamp()
                     )
-                },
-                "totalExpected" to totalExp,
-                "totalReceived" to totalRec,
-                "totalShortage" to totalShort,
-                "totalDelivered" to 0,
-                "extraAllowed" to allowExtraQty,
-                "dispatchCodeMasked" to com.example.util.DispatchUtils.maskDispatchCode(cleanCode),
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-            tx.set(batchRef, batchPayload)
+                )
+                val batchPayload = hashMapOf(
+                    "batchCode" to shortBatchCode,
+                    "partnerId" to verifiedUid,
+                    "partnerName" to partnerName.trim(),
+                    "dateString" to today,
+                    "session" to session,
+                    "dispatchTimeMillis" to nowMillis,
+                    "status" to "OUT_FOR_DELIVERY",
+                    "factoryIds" to facIds,
+                    "items" to normalizedItemsFallback.map { i ->
+                        hashMapOf(
+                            "factoryId" to i.factoryId,
+                            "factoryName" to i.factoryName,
+                            "collectionPoint" to i.collectionPoint,
+                            "expectedQty" to i.expectedQty,
+                            "receivedQty" to i.receivedQty,
+                            "shortageQty" to i.shortageQty,
+                            "deliveredQty" to 0,
+                            "missingQty" to 0,
+                            "shortReason" to "",
+                            "deliveryStatus" to "OUT_FOR_DELIVERY",
+                            "verificationMethod" to "",
+                            "deliveredAtMillis" to 0L
+                        )
+                    },
+                    "totalExpected" to totalExp,
+                    "totalReceived" to totalRec,
+                    "totalShortage" to totalShort,
+                    "totalDelivered" to 0,
+                    "extraAllowed" to allowExtraQty,
+                    "dispatchCodeMasked" to com.example.util.DispatchUtils.maskDispatchCode(cleanCode),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(batchRef, batchPayload)
 
-            DispatchBatch(
-                id = batchRef.id,
+                DispatchBatch(
+                    id = batchRef.id,
+                    batchCode = shortBatchCode,
+                    partnerId = verifiedUid,
+                    partnerName = partnerName.trim(),
+                    dateString = today,
+                    session = session,
+                    dispatchTimeMillis = nowMillis,
+                    status = "OUT_FOR_DELIVERY",
+                    factoryIds = facIds,
+                    items = normalizedItemsFallback,
+                    totalExpected = totalExp,
+                    totalReceived = totalRec,
+                    totalShortage = totalShort,
+                    totalDelivered = 0,
+                    extraAllowed = allowExtraQty,
+                    dispatchCodeMasked = com.example.util.DispatchUtils.maskDispatchCode(cleanCode)
+                )
+            }.await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (!offlineValid || ctx == null) throw e
+            Log.w(TAG, "Firestore dispatch commit failed (${e.message}), saving offline HMAC batch locally.")
+            val totalExp = normalizedItemsFallback.sumOf { it.expectedQty }
+            val totalRec = normalizedItemsFallback.sumOf { it.receivedQty }
+            val totalShort = normalizedItemsFallback.sumOf { it.shortageQty }
+            val facIds = normalizedItemsFallback.map { it.factoryId }.distinct()
+            val localBatch = DispatchBatch(
+                id = "local_${nowMillis}_${cleanCode.takeLast(3)}",
                 batchCode = shortBatchCode,
                 partnerId = verifiedUid,
                 partnerName = partnerName.trim(),
@@ -854,7 +968,7 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                 dispatchTimeMillis = nowMillis,
                 status = "OUT_FOR_DELIVERY",
                 factoryIds = facIds,
-                items = normalizedItems,
+                items = normalizedItemsFallback,
                 totalExpected = totalExp,
                 totalReceived = totalRec,
                 totalShortage = totalShort,
@@ -862,8 +976,13 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                 extraAllowed = allowExtraQty,
                 dispatchCodeMasked = com.example.util.DispatchUtils.maskDispatchCode(cleanCode)
             )
-        }.await()
+            com.example.util.OfflineCodeVerifier.saveLocalBatch(ctx, localBatch)
+            localBatch
+        }
 
+        if (ctx != null) {
+            com.example.util.OfflineCodeVerifier.markDispatchCodeUsedLocally(ctx, cleanCode)
+        }
         created
     }.onFailure { if (it is CancellationException) throw it }
 
@@ -886,9 +1005,14 @@ class PartnerRepository(private val db: FirebaseFirestore) {
         require(cleanInput.isNotBlank()) { "Factory QR ya Verification Code enter karein." }
         require(deliveredQty >= 0) { "Delivered quantity negative nahi ho sakti." }
 
+        val ctx = appContext
+        val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
+        val offlineTokenValid = ctx != null &&
+            com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(cleanInput, today).first
         val codeMatchesFactory = cleanInput == expectedFactoryCode ||
             cleanInput == factory.id.uppercase(Locale.US) ||
-            (factory.deliveryQrCode.isNotBlank() && cleanInput == factory.deliveryQrCode.trim().uppercase(Locale.US))
+            (factory.deliveryQrCode.isNotBlank() && cleanInput == factory.deliveryQrCode.trim().uppercase(Locale.US)) ||
+            offlineTokenValid
         if (!codeMatchesFactory) {
             // Also accept any active delivery_order groupCode/verificationCode at that factory today
             val orderMatch = db.collection("delivery_orders")
@@ -904,8 +1028,31 @@ class PartnerRepository(private val db: FirebaseFirestore) {
                     .get().await()
             } else orderMatch
             require(!singleMatch.isEmpty) {
-                "Galat Factory QR / Code. Sahi code ($expectedFactoryCode ya factory order code) enter karein."
+                "Galat Factory QR / Code. Sahi code ($expectedFactoryCode ya factory order/QR code) enter karein."
             }
+        }
+
+        // Handle local offline batch updates directly
+        if (batchId.startsWith("local_") && ctx != null) {
+            val localBatch = com.example.util.OfflineCodeVerifier.getLocalBatches(ctx, verifiedUid)
+                .firstOrNull { it.id == batchId }
+                ?: throw IllegalStateException("Local dispatch batch nahi mila.")
+            val item = localBatch.items.firstOrNull { it.factoryId == factory.id }
+                ?: throw IllegalStateException("${factory.name} is batch mein nahi hai.")
+            if (item.deliveryStatus == "DELIVERED") {
+                throw IllegalStateException("${factory.name} pehle hi DELIVERED mark ho chuka hai.")
+            }
+            if (deliveredQty > item.receivedQty) {
+                throw IllegalStateException("Delivered ($deliveredQty) Dispatched (${item.receivedQty}) se zyada nahi ho sakti.")
+            }
+            val missing = (item.receivedQty - deliveredQty).coerceAtLeast(0)
+            if (missing > 0 && shortReason.trim().length < 3) {
+                throw IllegalStateException("Short delivery ($missing missing) ke liye kaaran likhein.")
+            }
+            com.example.util.OfflineCodeVerifier.updateLocalBatchFactoryDelivered(
+                ctx, batchId, factory.id, deliveredQty, missing, shortReason.trim(), verificationMethod
+            )
+            return@runCatching "${factory.name} collection point par $deliveredQty tiffin DELIVERED mark ho gaye (Offline)!"
         }
 
         val batchRef = db.collection("dispatch_batches").document(batchId)

@@ -101,6 +101,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val upiAdminMeta by vm.upiAdminMeta.collectAsStateWithLifecycle()
     val universalCodes by vm.universalCodes.collectAsStateWithLifecycle()
     val activeDispatchCode by vm.activeDispatchCode.collectAsStateWithLifecycle()
+    val localDispatchCode by vm.localDispatchCode.collectAsStateWithLifecycle()
     val dispatchCodeError by vm.dispatchCodeError.collectAsStateWithLifecycle()
     val dispatchBatches by vm.dispatchBatches.collectAsStateWithLifecycle()
     val kitchenEntries by vm.kitchenEntries.collectAsStateWithLifecycle()
@@ -388,7 +389,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onBack = { currentRoute = AdminRoute.MORE }
                 )
                 AdminRoute.DISPATCH -> AdminDispatchScreen(
-                    activeDispatchCode = activeDispatchCode,
+                    activeDispatchCode = localDispatchCode ?: activeDispatchCode,
                     factories = factories,
                     partners = partners,
                     users = users,

@@ -19,7 +19,8 @@ import kotlinx.coroutines.launch
 
 class PartnerViewModel(
     private val userId: String,
-    private val repository: PartnerRepository
+    private val repository: PartnerRepository,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     val userProfile: StateFlow<UserProfile?> = repository.observeUserProfile(userId)
@@ -71,8 +72,16 @@ class PartnerViewModel(
     val factories: StateFlow<List<com.example.data.Factory>> = repository.observeFactories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val dispatchBatches: StateFlow<List<DispatchBatch>> = repository.observePartnerDispatchBatches(userId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _localBatches = MutableStateFlow(
+        appContext?.let { com.example.util.OfflineCodeVerifier.getLocalBatches(it, userId) } ?: emptyList()
+    )
+
+    val dispatchBatches: StateFlow<List<DispatchBatch>> = kotlinx.coroutines.flow.combine(
+        repository.observePartnerDispatchBatches(userId),
+        _localBatches
+    ) { remote, local ->
+        (remote + local).distinctBy { it.id }.sortedByDescending { it.dispatchTimeMillis }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), _localBatches.value)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val factoryOrders: StateFlow<List<DeliveryOrder>> = partnerProfile
@@ -338,8 +347,9 @@ class PartnerViewModel(
             _banner.value = res.fold(
                 onSuccess = { batch ->
                     _unlockedDispatchCode.value = ""
+                    appContext?.let { _localBatches.value = com.example.util.OfflineCodeVerifier.getLocalBatches(it, userId) }
                     onSuccess(batch)
-                    ActionBanner("Dispatch Batch ${batch.batchCode} confirmed (${batch.totalReceived} tiffins · OUT_FOR_DELIVERY). Code expired.")
+                    ActionBanner("Dispatch Batch ${batch.batchCode} confirmed (${batch.totalReceived} tiffins · OUT_FOR_DELIVERY).")
                 },
                 onFailure = { ActionBanner(it.message ?: "Dispatch confirmation failed.", isError = true) }
             )
@@ -373,6 +383,7 @@ class PartnerViewModel(
             )
             _banner.value = res.fold(
                 onSuccess = { msg ->
+                    appContext?.let { _localBatches.value = com.example.util.OfflineCodeVerifier.getLocalBatches(it, userId) }
                     onSuccess()
                     ActionBanner(msg)
                 },
@@ -408,9 +419,11 @@ class PartnerViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            val appCtx = context.applicationContext
             return PartnerViewModel(
                 userId = userId,
-                repository = PartnerRepository(context.applicationContext)
+                repository = PartnerRepository(appCtx),
+                appContext = appCtx
             ) as T
         }
     }

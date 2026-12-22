@@ -60,6 +60,7 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val earnings by vm.earnings.collectAsStateWithLifecycle()
     val payouts by vm.payouts.collectAsStateWithLifecycle()
     val referrals by vm.referrals.collectAsStateWithLifecycle()
+    val referralWithdrawals by vm.referralWithdrawals.collectAsStateWithLifecycle()
     val supportTickets by vm.supportTickets.collectAsStateWithLifecycle()
     val announcements by vm.announcements.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
@@ -327,7 +328,12 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     commissionRate = referralRate,
                     referrals = referrals,
                     referralsEnabled = featureConfig.referralsEnabled,
-                    onBack = { currentRoute = PartnerRoute.MORE }
+                    onBack = { currentRoute = PartnerRoute.MORE },
+                    withdrawals = referralWithdrawals,
+                    isBusy = isBusy,
+                    banner = banner,
+                    onDismissBanner = vm::clearBanner,
+                    onRequestWithdrawal = vm::requestReferralWithdrawal
                 )
                 PartnerRoute.NOTIFICATIONS -> PartnerNotificationsScreen(
                     userId = userId,

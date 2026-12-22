@@ -63,6 +63,19 @@ class PartnerViewModel(
     val referrals: StateFlow<List<ReferralRecord>> = repository.observeReferrals(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val referralWithdrawals: StateFlow<List<ReferralWithdrawal>> = repository.observeReferralWithdrawals(userId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            userProfile.collect { u ->
+                val code = u?.referralCode?.takeIf { it.isNotBlank() } ?: "BALAJI-P-${userId.take(6).uppercase()}"
+                val name = partnerProfile.value?.name?.ifBlank { u?.displayName.orEmpty() } ?: u?.displayName.orEmpty()
+                repository.publishPartnerReferralCode(userId, code, name)
+            }
+        }
+    }
+
     val supportTickets: StateFlow<List<SupportTicket>> = repository.observeSupportTickets(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -445,6 +458,40 @@ class PartnerViewModel(
                 },
                 onFailure = { ActionBanner(it.message ?: "Could not mark all read.", isError = true) }
             )
+        }
+    }
+
+    fun requestReferralWithdrawal(
+        upiId: String,
+        amountText: String,
+        availableBalance: Double,
+        onSuccess: () -> Unit = {}
+    ) {
+        val amount = amountText.toDoubleOrNull()
+        if (amount == null || amount < 50.0) {
+            _banner.value = ActionBanner("Minimum ₹50 ya usse zyada ka withdrawal dalein.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val p = partnerProfile.value
+            val u = userProfile.value
+            val res = repository.submitReferralWithdrawal(
+                uid = userId,
+                userName = p?.name?.ifBlank { u?.displayName.orEmpty() } ?: u?.displayName.orEmpty(),
+                userPhone = p?.phone?.ifBlank { u?.phone.orEmpty() } ?: u?.phone.orEmpty(),
+                upiId = upiId,
+                amount = amount,
+                availableBalance = availableBalance
+            )
+            _banner.value = res.fold(
+                onSuccess = {
+                    onSuccess()
+                    ActionBanner("₹${"%.0f".format(amount)} withdrawal request Admin ko bhej di gayi hai.")
+                },
+                onFailure = { ActionBanner(it.message ?: "Withdrawal request fail hui.", isError = true) }
+            )
+            _isBusy.value = false
         }
     }
 

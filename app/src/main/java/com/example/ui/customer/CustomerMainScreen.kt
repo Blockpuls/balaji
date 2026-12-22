@@ -58,6 +58,7 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val leaveRequests by vm.leaveRequests.collectAsStateWithLifecycle()
     val supportTickets by vm.supportTickets.collectAsStateWithLifecycle()
     val referrals by vm.referrals.collectAsStateWithLifecycle()
+    val referralWithdrawals by vm.referralWithdrawals.collectAsStateWithLifecycle()
     val walletTx by vm.walletTransactions.collectAsStateWithLifecycle()
     val myReviews by vm.myReviews.collectAsStateWithLifecycle()
     val announcements by vm.announcements.collectAsStateWithLifecycle()
@@ -255,7 +256,9 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onDismissBanner = vm::clearBanner,
                     onApplyCode = vm::applyReferralCode,
                     onBack = { route = CustomerRoute.MORE },
-                    referralSettings = referralSettings
+                    referralSettings = referralSettings,
+                    withdrawals = referralWithdrawals,
+                    onRequestWithdrawal = vm::requestReferralWithdrawal
                 )
                 CustomerRoute.REVIEWS -> CustomerReviewsScreen(
                     config = config,

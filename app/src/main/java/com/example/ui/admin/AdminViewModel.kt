@@ -33,6 +33,7 @@ class AdminViewModel(
     val leaveRequests: StateFlow<List<LeaveRequest>> = repo.observeLeaveRequests().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val holidays: StateFlow<List<HolidayRecord>> = repo.observeHolidays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val referrals: StateFlow<List<ReferralRecord>> = repo.observeReferrals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val referralWithdrawals: StateFlow<List<ReferralWithdrawal>> = repo.observeReferralWithdrawals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val walletTransactions: StateFlow<List<WalletTransaction>> = repo.observeWalletTransactions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val reviews: StateFlow<List<FoodReview>> = repo.observeReviews().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val supportTickets: StateFlow<List<SupportTicket>> = repo.observeSupportTickets().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -181,6 +182,12 @@ class AdminViewModel(
 
     fun updateReferralStatus(rec: ReferralRecord, status: String) =
         launchAction("Referral marked $status.") { repo.updateReferralStatus(rec, status) }
+
+    fun markWithdrawalPaid(w: ReferralWithdrawal, utr: String) =
+        launchAction("Withdrawal Paid marked with UTR $utr.") { repo.markReferralWithdrawalPaid(w, utr) }
+
+    fun rejectWithdrawal(w: ReferralWithdrawal, reason: String) =
+        launchAction("Withdrawal rejected.") { repo.rejectReferralWithdrawal(w, reason) }
 
     fun createOfficialReview(category: String, rating: Int, comment: String) =
         launchAction("Official Admin review published.") { repo.createOfficialAdminReview(category, rating, comment) }

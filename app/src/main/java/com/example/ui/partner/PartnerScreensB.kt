@@ -407,20 +407,55 @@ fun PartnerReferralsScreen(
     commissionRate: Double,
     referrals: List<ReferralRecord>,
     referralsEnabled: Boolean,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    withdrawals: List<ReferralWithdrawal> = emptyList(),
+    isBusy: Boolean = false,
+    banner: ActionBanner? = null,
+    onDismissBanner: () -> Unit = {},
+    onRequestWithdrawal: (upiId: String, amountText: String, availableBalance: Double, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
-    val totalEarned = remember(referrals) { referrals.sumOf { it.commissionEarned } }
-    val totalRenewals = remember(referrals) { referrals.sumOf { it.renewalCount } }
+    var withdrawUpi by remember { mutableStateOf("") }
+    var withdrawAmount by remember { mutableStateOf("") }
+
+    val validCredits = remember(referrals) {
+        referrals.filter {
+            !it.entryType.equals("SIGNUP", true) &&
+                !it.status.equals("Rejected", true) &&
+                !it.status.equals("Reversed", true)
+        }
+    }
+    val totalEarned = remember(validCredits) { validCredits.sumOf { it.commissionEarned } }
+    val withdrawnOrPending = remember(withdrawals) {
+        withdrawals.filter { !it.status.equals("Rejected", true) }.sumOf { it.amount }
+    }
+    val availableBalance = (totalEarned - withdrawnOrPending).coerceAtLeast(0.0)
+    val referredGroups = remember(referrals) {
+        referrals.filter { it.referredUserId.isNotBlank() }.groupBy { it.referredUserId }
+    }
+    val totalSignedUp = referredGroups.size
+    val activePlanCount = remember(referredGroups) {
+        referredGroups.count { (_, list) ->
+            list.any {
+                it.planActive || (
+                    !it.entryType.equals("SIGNUP", true) &&
+                        !it.status.equals("Rejected", true) &&
+                        !it.status.equals("Reversed", true) &&
+                        it.commissionEarned > 0.0
+                    )
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        RoleTopBar(title = "Referrals", showBack = true, onBackClick = onBack)
+        RoleTopBar(title = "Referrals & Payouts", showBack = true, onBackClick = onBack)
+        CustomerFeedbackBanner(banner, onDismissBanner)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -468,30 +503,128 @@ fun PartnerReferralsScreen(
                 }
                 IconMetricStrip(
                     items = listOf(
-                        MetricItem(Icons.Outlined.GroupAdd, "${referrals.size}", "Referred"),
-                        MetricItem(Icons.Outlined.Autorenew, "$totalRenewals", "Renewals"),
-                        MetricItem(Icons.Outlined.AccountBalanceWallet, "₹${"%.0f".format(totalEarned)}", "Earned", EmeraldPrimary)
+                        MetricItem(Icons.Outlined.GroupAdd, "$totalSignedUp", "Signed Up"),
+                        MetricItem(Icons.Outlined.CheckCircle, "$activePlanCount", "Active Plans", EmeraldPrimary),
+                        MetricItem(Icons.Outlined.AccountBalanceWallet, "₹${"%.0f".format(totalEarned)}", "Total Earned", DeepForest)
                     )
                 )
-                if (referrals.isEmpty()) {
+
+                // ₹50+ UPI Withdrawal Request Card
+                HairlineCard(modifier = Modifier.fillMaxWidth(), borderColor = EmeraldPrimary.copy(alpha = 0.45f)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Referral Withdrawal (UPI)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Minimum ₹50 hone par UPI se withdraw karein", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            SoftTag("Min ₹50", TagMintBg, TagMintFg)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Available Balance", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                Text("₹${"%.0f".format(availableBalance)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = DeepForest)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Requested / Paid", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                Text("₹${"%.0f".format(withdrawnOrPending)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = withdrawUpi,
+                            onValueChange = { withdrawUpi = it },
+                            label = { Text("Your UPI ID (e.g., name@upi)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("partner_withdraw_upi_input")
+                        )
+                        OutlinedTextField(
+                            value = withdrawAmount,
+                            onValueChange = { incoming -> withdrawAmount = incoming.filter { it.isDigit() || it == '.' } },
+                            label = { Text("Amount (₹) — Min ₹50") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("partner_withdraw_amount_input")
+                        )
+                        SolidEmeraldButton(
+                            text = if (isBusy) "Submitting..." else "Request UPI Withdrawal",
+                            icon = Icons.Outlined.AccountBalanceWallet,
+                            enabled = !isBusy && availableBalance >= 50.0,
+                            onClick = {
+                                onRequestWithdrawal(withdrawUpi, withdrawAmount, availableBalance) {
+                                    withdrawAmount = ""
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("partner_withdraw_submit_button")
+                        )
+                    }
+                }
+
+                if (withdrawals.isNotEmpty()) {
+                    Text("WITHDRAWAL HISTORY", style = MaterialTheme.typography.labelSmall, color = InkTertiary, fontWeight = FontWeight.Bold)
+                    withdrawals.sortedByDescending { it.createdAt }.forEach { w ->
+                        HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("₹${"%.0f".format(w.amount)} · ${w.upiId}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    StatusChip(w.status)
+                                }
+                                Text("Requested: ${CustomerRepository.formatShortDate(w.createdAt)}", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                if (w.status.equals("Paid", true)) {
+                                    Text("UTR: ${w.utr.ifBlank { "N/A" }}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.SemiBold)
+                                    if (w.paidAt != null) {
+                                        Text("Paid at: ${CustomerRepository.formatShortDate(w.paidAt)}", style = MaterialTheme.typography.labelSmall, color = TagMintFg)
+                                    }
+                                } else if (w.rejectionReason.isNotBlank()) {
+                                    Text("Reason: ${w.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text("REFERRED CUSTOMERS ($totalSignedUp)", style = MaterialTheme.typography.labelSmall, color = InkTertiary, fontWeight = FontWeight.Bold)
+                if (referredGroups.isEmpty()) {
                     CustomerEmptyState(
                         icon = Icons.Outlined.CardGiftcard,
-                        title = "No referrals credited yet",
-                        subtitle = "Share your code with customers on your routes to earn on every renewal."
+                        title = "No referrals yet",
+                        subtitle = "Share your code with customers — unki profile aur active plan status yahan turant dikhega."
                     )
                 } else {
-                    referrals.sortedByDescending { it.createdAt }.forEach { ref ->
+                    referredGroups.values.forEach { entries ->
+                        val head = entries.firstOrNull { it.entryType.equals("SIGNUP", true) } ?: entries.first()
+                        val earnedFromUser = entries.filter {
+                            !it.entryType.equals("SIGNUP", true) &&
+                                !it.status.equals("Rejected", true) &&
+                                !it.status.equals("Reversed", true)
+                        }.sumOf { it.commissionEarned }
+                        val isActive = entries.any {
+                            it.planActive || (!it.entryType.equals("SIGNUP", true) && it.commissionEarned > 0.0)
+                        }
+                        val renewalCount = entries.maxOfOrNull { it.renewalCount } ?: 0
                         HairlineCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.padding(14.dp).fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(ref.referredUserName.ifBlank { "Customer" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("${ref.renewalCount} renewals", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(head.referredUserName.ifBlank { "Customer" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    val contact = listOf(head.referredUserPhone, head.referredUserEmail).filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (contact.isNotBlank()) {
+                                        Text(contact, style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                    }
+                                    Text("$renewalCount renewals · Earned ₹${"%.0f".format(earnedFromUser)}", style = MaterialTheme.typography.bodySmall, color = if (earnedFromUser > 0) EmeraldDarkText else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text("₹${"%.0f".format(ref.commissionEarned)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldDarkText)
+                                SoftTag(
+                                    text = if (isActive) "Active Plan" else "Signed Up",
+                                    backgroundColor = if (isActive) TagMintBg else StatusWarnBg,
+                                    contentColor = if (isActive) TagMintFg else StatusWarnFg
+                                )
                             }
                         }
                     }

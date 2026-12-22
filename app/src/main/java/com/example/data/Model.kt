@@ -337,18 +337,40 @@ data class ReferralRecord(
     @DocumentId val id: String = "",
     val referrerId: String = "", // Customer or Delivery Partner UID
     val referrerType: String = "customer", // customer, delivery_partner
+    val referrerCode: String = "",
     val referredUserId: String = "",
     val referredUserName: String = "",
+    val referredUserEmail: String = "",
+    val referredUserPhone: String = "",
+    val planActive: Boolean = false,
     val paymentId: String = "",
     val planId: String = "",
     val planName: String = "",
     val shift: String = "Both",
     val durationDays: Int = 30,
     val renewalCount: Int = 0,
-    val commissionEarned: Double = 8.0,
-    val entryType: String = "CREDIT", // CREDIT, REVERSAL
+    val commissionEarned: Double = 0.0,
+    val entryType: String = "CREDIT", // SIGNUP, CREDIT, REVERSAL
     val reason: String = "",
-    val status: String = "Approved", // Pending, Approved, Credited, Paid, Reversed, Rejected
+    val status: String = "Approved", // Signed Up, Pending, Approved, Credited, Paid, Reversed, Rejected
+    @ServerTimestamp val createdAt: Date? = null,
+    val paidAt: Date? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ReferralWithdrawal(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userRole: String = "customer", // customer, delivery_partner
+    val userName: String = "",
+    val userPhone: String = "",
+    val upiId: String = "",
+    val amount: Double = 0.0,
+    val status: String = "Pending", // Pending, Paid, Rejected
+    val utr: String = "",
+    val rejectionReason: String = "",
+    val paidBy: String = "",
     @ServerTimestamp val createdAt: Date? = null,
     val paidAt: Date? = null
 )

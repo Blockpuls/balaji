@@ -517,96 +517,93 @@ fun CustomerTodayTiffinScreen(
                 )
             }
 
-            if (todaysOrders.isEmpty()) {
-                val effectiveUid = userId.ifBlank { profile?.uid.orEmpty() }
-                if (activeSub != null && effectiveUid.isNotBlank()) {
-                    val todayIst = remember { com.example.util.TimeAndUpiUtils.todayIstDateString() }
-                    val clipboard = LocalClipboardManager.current
-                    val ctx = LocalContext.current
-                    val planShifts = remember(activeSub.shift) {
-                        when {
-                            activeSub.shift.equals("Morning", ignoreCase = true) -> listOf("Morning")
-                            activeSub.shift.equals("Evening", ignoreCase = true) -> listOf("Evening")
-                            else -> listOf("Morning", "Evening")
-                        }
-                    }
-                    planShifts.forEach { shift ->
-                        val otp = remember(effectiveUid, todayIst, shift) {
-                            com.example.util.OfflineCodeVerifier.generateCustomerDailyOtp(effectiveUid, todayIst, shift)
-                        }
-                        val qrToken = remember(effectiveUid, todayIst, shift) {
-                            com.example.util.OfflineCodeVerifier.generateCustomerSignedToken(effectiveUid, todayIst, shift)
-                        }
-                        HairlineCard(
+            val currentShift = remember { com.example.util.TimeAndUpiUtils.currentAmPmShift() }
+            val currentShiftWindow = remember(currentShift) {
+                if (currentShift == "Morning") "AM (Morning Shift)" else "PM (Evening Shift)"
+            }
+            val todayIst = remember { com.example.util.TimeAndUpiUtils.todayIstDateString() }
+            val code4 = remember(todayIst, currentShift) {
+                com.example.util.OfflineCodeVerifier.generateDailyShiftCode4(todayIst, currentShift)
+            }
+            val clipboard = LocalClipboardManager.current
+            val ctx = LocalContext.current
+
+            if (activeSub != null) {
+                HairlineCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = EmeraldPrimary.copy(alpha = 0.55f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            borderColor = EmeraldPrimary.copy(alpha = 0.45f)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$currentShift Delivery Code",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SoftTag(currentShiftWindow, TagMintBg, TagMintFg)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("$shift Delivery Code", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    SoftTag("ACTIVE PLAN", TagMintBg, TagMintFg)
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Delivery Verify Code (QR / Manual)", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
-                                        Text(
-                                            text = qrToken,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = DeepForest
-                                        )
-                                        Text(
-                                            text = "6-Digit OTP: $otp",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = EmeraldDarkText,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        OutlinedEmeraldPill(
-                                            text = "Copy Code",
-                                            icon = Icons.Outlined.ContentCopy,
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(qrToken))
-                                                Toast.makeText(ctx, "Delivery code copied: $qrToken", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.testTag("copy_delivery_code_$shift")
-                                        )
-                                        Text(
-                                            text = "Delivery Partner ko yeh code ya QR dikhayein — offline bhi verify hoga.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    DeliveryQrCodeView(code = qrToken)
-                                }
+                                Text(
+                                    text = "4-Digit Code (Numbers Only)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkTertiary
+                                )
+                                Text(
+                                    text = code4,
+                                    style = MaterialTheme.typography.displayMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = DeepForest
+                                )
+                                OutlinedEmeraldPill(
+                                    text = "Copy Code",
+                                    icon = Icons.Outlined.ContentCopy,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(code4))
+                                        Toast.makeText(ctx, "Code copied: $code4", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.testTag("copy_delivery_code_4")
+                                )
+                                Text(
+                                    text = "AM me Morning aur PM me Evening ka code automatic dikhta hai. Delivery Partner ko yeh 4 ank ka code batayein.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            DeliveryQrCodeView(code = code4)
                         }
                     }
-                } else if (activeSub == null) {
-                    CustomerEmptyState(
-                        Icons.Outlined.Lock,
-                        "Active Plan Required",
-                        "Delivery code aur QR keval Active Tiffin Plan wale customers ke liye generate hota hai. Kripya pehle apna plan activate karein."
-                    )
-                } else {
-                    CustomerEmptyState(
-                        Icons.Outlined.LunchDining,
-                        "No delivery scheduled yet",
-                        "Today's Morning/Evening delivery assignments will sync here automatically."
-                    )
                 }
             } else {
+                CustomerEmptyState(
+                    Icons.Outlined.Lock,
+                    "Active Plan Required",
+                    "Delivery code keval Active Tiffin Plan wale customers ke phone me dikhta hai. Kripya pehle apna plan activate karein."
+                )
+            }
+
+            if (todaysOrders.isEmpty() && activeSub != null) {
+                CustomerEmptyState(
+                    Icons.Outlined.LunchDining,
+                    "Ready for $currentShift delivery",
+                    "Upar dikh raha 4-digit code ($code4) Delivery Partner ko dikha kar tiffin receive karein."
+                )
+            } else if (todaysOrders.isNotEmpty()) {
                 todaysOrders.forEach { order ->
                     HairlineCard(modifier = Modifier.fillMaxWidth()) {
                         Column(

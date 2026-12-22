@@ -89,6 +89,7 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val leaveRequests by vm.leaveRequests.collectAsStateWithLifecycle()
     val holidays by vm.holidays.collectAsStateWithLifecycle()
     val referrals by vm.referrals.collectAsStateWithLifecycle()
+    val referralWithdrawals by vm.referralWithdrawals.collectAsStateWithLifecycle()
     val walletTx by vm.walletTransactions.collectAsStateWithLifecycle()
     val reviews by vm.reviews.collectAsStateWithLifecycle()
     val tickets by vm.supportTickets.collectAsStateWithLifecycle()
@@ -342,7 +343,10 @@ fun AdminMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     onAdjustWallet = vm::adjustWallet,
                     onBack = { currentRoute = AdminRoute.MORE },
                     referralSettings = referralSettings,
-                    onSaveReferralSettings = vm::saveReferralSettings
+                    onSaveReferralSettings = vm::saveReferralSettings,
+                    withdrawals = referralWithdrawals,
+                    onMarkWithdrawalPaid = vm::markWithdrawalPaid,
+                    onRejectWithdrawal = vm::rejectWithdrawal
                 )
                 AdminRoute.REVIEWS -> AdminReviewsScreen(
                     reviews = reviews,

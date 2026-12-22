@@ -165,6 +165,62 @@ class CustomerRepository(
             firestore.collection("referrals").whereEqualTo("referrerId", uid)
         }
 
+    fun observeReferralWithdrawals(uid: String): Flow<List<ReferralWithdrawal>> =
+        observeQuery("referral_withdrawals") { firestore ->
+            firestore.collection("referral_withdrawals").whereEqualTo("userId", uid)
+        }
+
+    suspend fun publishOwnReferralCode(uid: String, code: String, role: String, name: String) {
+        val cleanCode = code.trim().uppercase()
+        if (uid.isBlank() || cleanCode.length < 4) return
+        runCatching {
+            db.collection("referral_codes").document(cleanCode).set(
+                hashMapOf(
+                    "referrerId" to uid,
+                    "referrerRole" to role.ifBlank { "customer" },
+                    "referrerName" to name.ifBlank { "User" },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            ).await()
+        }
+    }
+
+    suspend fun submitReferralWithdrawal(
+        uid: String,
+        role: String,
+        userName: String,
+        userPhone: String,
+        upiId: String,
+        amount: Double,
+        availableBalance: Double
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val cleanUpi = upiId.trim()
+        require(cleanUpi.length >= 5 && cleanUpi.contains("@")) {
+            "Sahi UPI ID enter karein (e.g., name@upi)."
+        }
+        require(amount >= 50.0) { "Minimum withdrawal ₹50 hai." }
+        require(amount <= availableBalance + 0.01) {
+            "Aapka available balance ₹${"%.0f".format(availableBalance)} hai. Isse zyada withdrawal nahi ho sakta."
+        }
+        val payload = hashMapOf<String, Any>(
+            "userId" to verifiedUid,
+            "userRole" to role.ifBlank { "customer" },
+            "userName" to userName.trim().ifBlank { "User" },
+            "userPhone" to userPhone.trim(),
+            "upiId" to cleanUpi,
+            "amount" to amount,
+            "status" to "Pending",
+            "utr" to "",
+            "rejectionReason" to "",
+            "paidBy" to "",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("referral_withdrawals").add(payload).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
     fun observeWalletTransactions(uid: String): Flow<List<WalletTransaction>> =
         observeQuery("wallet_transactions") { firestore ->
             firestore.collection("wallet_transactions").whereEqualTo("userId", uid)
@@ -256,6 +312,43 @@ class CustomerRepository(
             require(existing.isBlank()) { "A referral code is already applied to your account." }
             require(ownCode.isBlank() || cleanCode != ownCode) { "You cannot apply your own referral code." }
             userRef.update("referredBy", cleanCode).await()
+
+            // Immediately link referred customer profile into referrer's Referral Dashboard
+            val dirSnap = runCatching {
+                db.collection("referral_codes").document(cleanCode).get().await()
+            }.getOrNull()
+            val referrerId = dirSnap?.getString("referrerId").orEmpty()
+            val referrerRole = dirSnap?.getString("referrerRole").orEmpty().ifBlank { "customer" }
+            if (referrerId.isNotBlank() && referrerId != verifiedUid) {
+                val signupDocId = "${verifiedUid}_signup"
+                val buyerName = snapshot.getString("displayName").orEmpty()
+                    .ifBlank { Firebase.auth.currentUser?.displayName.orEmpty() }
+                    .ifBlank { "New Customer" }
+                val buyerEmail = snapshot.getString("email").orEmpty()
+                    .ifBlank { Firebase.auth.currentUser?.email.orEmpty() }
+                val buyerPhone = snapshot.getString("phone").orEmpty()
+                runCatching {
+                    db.collection("referrals").document(signupDocId).set(
+                        hashMapOf(
+                            "referrerId" to referrerId,
+                            "referrerType" to referrerRole,
+                            "referrerCode" to cleanCode,
+                            "referredUserId" to verifiedUid,
+                            "referredUserName" to buyerName,
+                            "referredUserEmail" to buyerEmail,
+                            "referredUserPhone" to buyerPhone,
+                            "planActive" to false,
+                            "renewalCount" to 0,
+                            "commissionEarned" to 0.0,
+                            "entryType" to "SIGNUP",
+                            "reason" to "Signed up with referral code $cleanCode",
+                            "status" to "Signed Up",
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        com.google.firebase.firestore.SetOptions.merge()
+                    ).await()
+                }
+            }
         } catch (iae: IllegalArgumentException) {
             throw iae
         } catch (ce: CancellationException) {

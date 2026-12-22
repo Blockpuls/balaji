@@ -308,10 +308,43 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Referral code directory: maps public referralCode -> { referrerId, referrerRole, referrerName }
+    match /referral_codes/{code} {
+      allow get: if isAuthenticated();
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.referrerId == request.auth.uid
+      );
+      allow delete: if false;
+    }
+
     // Referrals & Wallet transactions (immutable ledger: no hard deletes)
     match /referrals/{refId} {
       allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.referrerId == request.auth.uid);
-      allow create, update: if isSuperAdmin();
+      allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.referredUserId == request.auth.uid &&
+        request.resource.data.entryType == 'SIGNUP' &&
+        request.resource.data.status == 'Signed Up' &&
+        request.resource.data.commissionEarned == 0
+      );
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Referral UPI Withdrawal Requests (minimum ₹50; Admin marks Paid with UTR + timestamp)
+    match /referral_withdrawals/{withdrawalId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        isAccountActive() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount >= 50 &&
+        request.resource.data.upiId is string &&
+        request.resource.data.upiId.size() >= 5;
+      allow update: if isSuperAdmin();
       allow delete: if false;
     }
 

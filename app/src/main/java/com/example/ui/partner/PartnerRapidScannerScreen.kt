@@ -166,9 +166,9 @@ fun PartnerRapidScannerScreen(
             focusTrigger++
             return
         }
-        val isStandaloneToken = token.uppercase().startsWith("BT-")
+        val isStandaloneToken = token.uppercase().startsWith("BT-") || token.matches(Regex("^\\d{4}$"))
         if (!isStandaloneToken && activeFactoryId.isBlank()) {
-            duplicateWarning = "Pehle apni assigned factory select karein, ya customer ka BT-... code enter karein."
+            duplicateWarning = "Pehle apni assigned factory select karein, ya customer ka 4-digit code enter karein."
             runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 180) }
             codeInput = ""
             focusTrigger++
@@ -324,8 +324,8 @@ fun PartnerRapidScannerScreen(
                                     codeInput = incoming
                                 }
                             },
-                            label = { Text("QR Token / Group Code / Delivery OTP") },
-                            supportingText = { Text("USB/Bluetooth wedge scanner Enter bhejte hi automatic verify ho jayega (duplicate block active).") },
+                            label = { Text("4-Digit Delivery Code / QR Token") },
+                            supportingText = { Text("Active ${TimeAndUpiUtils.currentAmPmShift()} shift (${if (TimeAndUpiUtils.isCurrentShiftAm()) "AM" else "PM"}) ka 4-digit numerical code enter karein.") },
                             singleLine = false,
                             maxLines = 2,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

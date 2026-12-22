@@ -73,6 +73,7 @@ class AdminRepository(private val db: FirebaseFirestore) {
     fun observeLeaveRequests(): Flow<List<LeaveRequest>> = observeQuery("leave_requests") { it.collection("leave_requests") }
     fun observeHolidays(): Flow<List<HolidayRecord>> = observeQuery("holidays") { it.collection("holidays") }
     fun observeReferrals(): Flow<List<ReferralRecord>> = observeQuery("referrals") { it.collection("referrals") }
+    fun observeReferralWithdrawals(): Flow<List<ReferralWithdrawal>> = observeQuery("referral_withdrawals") { it.collection("referral_withdrawals") }
     fun observeWalletTransactions(): Flow<List<WalletTransaction>> = observeQuery("wallet_transactions") { it.collection("wallet_transactions") }
     fun observeReviews(): Flow<List<FoodReview>> = observeQuery("reviews") { it.collection("reviews") }
     fun observeSupportTickets(): Flow<List<SupportTicket>> = observeQuery("support_tickets") { it.collection("support_tickets") }
@@ -731,6 +732,15 @@ class AdminRepository(private val db: FirebaseFirestore) {
             if (refDoc != null && refDoc.id != payment.userId) {
                 referrerUid = refDoc.id
                 referrerRole = refDoc.getString("role").orEmpty().ifBlank { "customer" }
+            } else {
+                val dirSnap = runCatching {
+                    db.collection("referral_codes").document(referredByCode).get().await()
+                }.getOrNull()
+                val dirUid = dirSnap?.getString("referrerId").orEmpty()
+                if (dirUid.isNotBlank() && dirUid != payment.userId) {
+                    referrerUid = dirUid
+                    referrerRole = dirSnap?.getString("referrerRole").orEmpty().ifBlank { "customer" }
+                }
             }
         }
 
@@ -820,8 +830,12 @@ class AdminRepository(private val db: FirebaseFirestore) {
                     hashMapOf(
                         "referrerId" to referrerUid,
                         "referrerType" to referrerRole,
+                        "referrerCode" to referredByCode,
                         "referredUserId" to payment.userId,
                         "referredUserName" to buyerName,
+                        "referredUserEmail" to buyerSnap.getString("email").orEmpty(),
+                        "referredUserPhone" to buyerSnap.getString("phone").orEmpty(),
+                        "planActive" to true,
                         "paymentId" to payment.id,
                         "planId" to (matchingPlan?.id ?: payment.planId),
                         "planName" to (matchingPlan?.name ?: payment.planName),
@@ -843,6 +857,24 @@ class AdminRepository(private val db: FirebaseFirestore) {
             )
         }.await()
 
+        if (referrerUid.isNotBlank()) {
+            // Also update the SIGNUP record so referrer sees Active Plan status immediately
+            runCatching {
+                db.collection("referrals").document("${payment.userId}_signup").set(
+                    hashMapOf(
+                        "referrerId" to referrerUid,
+                        "referrerType" to referrerRole,
+                        "referrerCode" to referredByCode,
+                        "referredUserId" to payment.userId,
+                        "referredUserName" to buyerName,
+                        "planActive" to true,
+                        "planName" to (matchingPlan?.name ?: payment.planName),
+                        "status" to "Active Plan"
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                ).await()
+            }
+        }
         sendNotification(payment.userId, "Payment Approved!", "Receipt $receipt: ₹${"%.2f".format(payment.amount)} verified. ${payment.planName} ($duration days, $shift) active till $endDate.", "payment")
         if (referrerUid.isNotBlank() && referralRewardAmount > 0.0) {
             sendNotification(referrerUid, "Lifetime Referral Reward!", "₹${"%.0f".format(referralRewardAmount)} earned from $buyerName's ${duration}d ${payment.planName} (${if (nextRenewalCount > 1) "renewal #$nextRenewalCount" else "first booking"}).", "referral")
@@ -1108,6 +1140,62 @@ class AdminRepository(private val db: FirebaseFirestore) {
         if (newStatus.equals("Paid", ignoreCase = true)) {
             sendNotification(refRecord.referrerId, "Referral Payout Sent", "₹${"%.0f".format(refRecord.commissionEarned)} referral commission marked as Paid.", "referral")
         }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun markReferralWithdrawalPaid(withdrawal: ReferralWithdrawal, utr: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        val cleanUtr = utr.trim()
+        require(cleanUtr.length >= 4) { "Kripya valid UTR / transaction reference number enter karein." }
+        val ref = db.collection("referral_withdrawals").document(withdrawal.id)
+        db.runTransaction { tx ->
+            val snap = tx.get(ref)
+            check(snap.exists()) { "Withdrawal request not found." }
+            val curr = snap.getString("status").orEmpty()
+            check(curr == "Pending") { "Yeh withdrawal pehle hi process ho chuka hai ($curr)." }
+            tx.update(
+                ref,
+                mapOf(
+                    "status" to "Paid",
+                    "utr" to cleanUtr,
+                    "paidBy" to admin.uid,
+                    "paidAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        writeAudit(
+            admin,
+            "REFERRAL_WITHDRAWAL_PAID",
+            "referral_withdrawals",
+            withdrawal.id,
+            withdrawal.status,
+            "Paid ₹${"%.0f".format(withdrawal.amount)} to ${withdrawal.upiId} (UTR: $cleanUtr)"
+        )
+        sendNotification(
+            withdrawal.userId,
+            "Referral Withdrawal Paid!",
+            "₹${"%.0f".format(withdrawal.amount)} aapke UPI (${withdrawal.upiId}) par bhej diya gaya hai. UTR: $cleanUtr",
+            "referral"
+        )
+    }.onFailure { if (it is CancellationException) throw it }
+
+    suspend fun rejectReferralWithdrawal(withdrawal: ReferralWithdrawal, reason: String): Result<Unit> = runCatching {
+        val admin = requireSuperAdmin()
+        require(reason.trim().length >= 3) { "Rejection ka karan likhein." }
+        db.collection("referral_withdrawals").document(withdrawal.id).update(
+            mapOf(
+                "status" to "Rejected",
+                "rejectionReason" to reason.trim(),
+                "paidBy" to admin.uid,
+                "paidAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAudit(admin, "REFERRAL_WITHDRAWAL_REJECTED", "referral_withdrawals", withdrawal.id, withdrawal.status, "Rejected: ${reason.trim()}")
+        sendNotification(
+            withdrawal.userId,
+            "Withdrawal Rejected",
+            "₹${"%.0f".format(withdrawal.amount)} withdrawal reject hua: ${reason.trim()}",
+            "referral"
+        )
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun saveReferralSettings(settings: ReferralSettings): Result<Unit> = runCatching {

@@ -225,7 +225,48 @@ object OfflineCodeVerifier {
         return "BT-$sChar-$userTag-$sig"
     }
 
-    /** Verifies a customer delivery code (either 6-digit OTP or signed QR token) for a known customerId. */
+    /**
+     * Generates a deterministic 4-digit NUMERICAL-ONLY (0000-9999) delivery code
+     * based on the IST date and AM/PM shift ("Morning" for AM, "Evening" for PM).
+     * Matches identically on Customer and Delivery Partner devices even offline.
+     */
+    fun generateDailyShiftCode4(dateIst: String, shift: String): String {
+        val normShift = if (shift.equals("Evening", ignoreCase = true)) "EVENING" else "MORNING"
+        val mac = hmacSha256("SHIFT4|V1|$dateIst|$normShift")
+        val num = (((mac[0].toInt() and 0x7F) shl 24) or
+            ((mac[1].toInt() and 0xFF) shl 16) or
+            ((mac[2].toInt() and 0xFF) shl 8) or
+            (mac[3].toInt() and 0xFF)) % 10_000
+        return num.toString().padStart(4, '0')
+    }
+
+    /**
+     * Verifies a 4-digit numeric code against today's IST AM/PM shift code.
+     * Returns Triple(isValid, matchedShift, errorMessage).
+     */
+    fun verifyDailyShiftCode4(
+        rawInput: String,
+        dateIst: String = todayIst(),
+        expectedShift: String? = null
+    ): Triple<Boolean, String, String> {
+        val clean = rawInput.trim()
+        if (!clean.matches(Regex("^\\d{4}$"))) return Triple(false, "", "")
+        val activeShift = expectedShift?.takeIf { it.isNotBlank() } ?: TimeAndUpiUtils.currentAmPmShift()
+        val otherShift = if (activeShift.equals("Evening", ignoreCase = true)) "Morning" else "Evening"
+        val activeCode = generateDailyShiftCode4(dateIst, activeShift)
+        val otherCode = generateDailyShiftCode4(dateIst, otherShift)
+        return when (clean) {
+            activeCode -> Triple(true, activeShift, "")
+            otherCode -> Triple(
+                false,
+                otherShift,
+                "Shift mismatch: yeh $otherShift shift ka code hai, abhi $activeShift shift ($dateIst) chal rahi hai."
+            )
+            else -> Triple(false, activeShift, "Galat 4-digit delivery code. Active Plan wale customer ka sahi code dalein.")
+        }
+    }
+
+    /** Verifies a customer delivery code (4-digit AM/PM code, 6-digit OTP, or signed QR token). */
     fun matchesCustomerCode(
         rawInput: String,
         customerId: String,
@@ -233,7 +274,9 @@ object OfflineCodeVerifier {
         shift: String
     ): Boolean {
         val clean = rawInput.trim().uppercase(Locale.US)
-        if (clean.isBlank() || customerId.isBlank()) return false
+        if (clean.isBlank()) return false
+        if (clean == generateDailyShiftCode4(dateIst, shift)) return true
+        if (customerId.isBlank()) return false
         val expectedOtp = generateCustomerDailyOtp(customerId, dateIst, shift)
         val expectedToken = generateCustomerSignedToken(customerId, dateIst, shift)
         return clean == expectedOtp || clean == expectedToken

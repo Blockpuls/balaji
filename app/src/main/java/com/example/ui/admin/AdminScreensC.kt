@@ -244,11 +244,18 @@ fun AdminReferralsWalletScreen(
     onAdjustWallet: (String, String, Double, String) -> Unit,
     onBack: () -> Unit,
     referralSettings: ReferralSettings = ReferralSettings(),
-    onSaveReferralSettings: (ReferralSettings) -> Unit = {}
+    onSaveReferralSettings: (ReferralSettings) -> Unit = {},
+    withdrawals: List<ReferralWithdrawal> = emptyList(),
+    onMarkWithdrawalPaid: (ReferralWithdrawal, String) -> Unit = { _, _ -> },
+    onRejectWithdrawal: (ReferralWithdrawal, String) -> Unit = { _, _ -> }
 ) {
-    var tab by remember { mutableStateOf(0) } // 0 Settings & Referrals, 1 Wallet Ledger
+    var tab by remember { mutableStateOf(0) } // 0 Referrals, 1 Withdrawals, 2 Wallet Ledger
     var statusFilter by remember { mutableStateOf(0) } // 0 All, 1 Pending, 2 Approved, 3 Paid, 4 Reversed
     var showAdjust by remember { mutableStateOf(false) }
+    var payWithdrawalTarget by remember { mutableStateOf<ReferralWithdrawal?>(null) }
+    var rejectWithdrawalTarget by remember { mutableStateOf<ReferralWithdrawal?>(null) }
+    val pendingWithdrawalsCount = remember(withdrawals) { withdrawals.count { it.status.equals("Pending", true) } }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     var enabled by remember(referralSettings.enabled) { mutableStateOf(referralSettings.enabled) }
     var r30 by remember(referralSettings.rate30Days) { mutableStateOf(referralSettings.rate30Days.toInt().toString()) }
@@ -332,10 +339,75 @@ fun AdminReferralsWalletScreen(
         )
     }
 
+    payWithdrawalTarget?.let { w ->
+        var utrInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { payWithdrawalTarget = null },
+            title = { Text("Mark Withdrawal Paid", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${w.userName} (${if (w.userRole == "delivery_partner") "Partner" else "Customer"})", fontWeight = FontWeight.SemiBold)
+                    Text("Amount: ${TimeAndUpiUtils.formatInr(w.amount)} · UPI: ${w.upiId}", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = utrInput,
+                        onValueChange = { utrInput = it },
+                        label = { Text("Enter UTR / Transaction Ref *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_withdrawal_utr_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = utrInput.trim().length >= 4,
+                    onClick = {
+                        onMarkWithdrawalPaid(w, utrInput.trim())
+                        payWithdrawalTarget = null
+                    }
+                ) { Text("Mark Paid", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { payWithdrawalTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    rejectWithdrawalTarget?.let { w ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { rejectWithdrawalTarget = null },
+            title = { Text("Reject Withdrawal", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Rejection Reason *") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = reason.trim().length >= 3,
+                    onClick = {
+                        onRejectWithdrawal(w, reason.trim())
+                        rejectWithdrawalTarget = null
+                    }
+                ) { Text("Reject", color = ErrorRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { rejectWithdrawalTarget = null }) { Text("Cancel") } }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         RoleTopBar(title = "Referral Management", showBack = true, onBackClick = onBack)
         CustomerFeedbackBanner(banner, onDismissBanner)
-        UnderlinedTabStrip(listOf("Referrals (${referrals.size})", "Wallet Ledger (${walletTx.size})"), tab, { tab = it })
+        UnderlinedTabStrip(
+            listOf(
+                "Referrals (${referrals.size})",
+                "Withdrawals ($pendingWithdrawalsCount)",
+                "Wallet (${walletTx.size})"
+            ),
+            tab,
+            { tab = it }
+        )
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -530,6 +602,78 @@ fun AdminReferralsWalletScreen(
                             }
                         }
                     }
+                }
+            } else if (tab == 1) {
+                if (withdrawals.isEmpty()) {
+                    CustomerEmptyState(
+                        Icons.Outlined.AccountBalanceWallet,
+                        "No withdrawal requests yet",
+                        "Customer aur Delivery Partner ki ₹50+ UPI withdrawal requests yahan dikhengi."
+                    )
+                } else {
+                    withdrawals.sortedWith(compareBy<ReferralWithdrawal>({ !it.status.equals("Pending", true) }).thenByDescending { it.createdAt })
+                        .forEach { w ->
+                            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${w.userName.ifBlank { "User" }} · ${TimeAndUpiUtils.formatInr(w.amount)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        StatusChip(w.status)
+                                    }
+                                    Text(
+                                        "${if (w.userRole == "delivery_partner") "Delivery Partner" else "Customer"}" +
+                                            if (w.userPhone.isNotBlank()) " · ${w.userPhone}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("UPI: ${w.upiId}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = DeepForest, modifier = Modifier.weight(1f))
+                                        OutlinedEmeraldPill(
+                                            text = "Copy UPI",
+                                            icon = Icons.Outlined.ContentCopy,
+                                            onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(w.upiId)) }
+                                        )
+                                    }
+                                    Text("Requested: ${CustomerRepository.formatShortDate(w.createdAt)}", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                    if (w.status.equals("Paid", true)) {
+                                        Text("UTR: ${w.utr}", style = MaterialTheme.typography.bodySmall, color = EmeraldDarkText, fontWeight = FontWeight.Bold)
+                                        if (w.paidAt != null) {
+                                            Text("Paid on: ${CustomerRepository.formatShortDate(w.paidAt)}", style = MaterialTheme.typography.labelSmall, color = TagMintFg)
+                                        }
+                                    } else if (w.status.equals("Rejected", true) && w.rejectionReason.isNotBlank()) {
+                                        Text("Rejected: ${w.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                                    } else if (w.status.equals("Pending", true)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedEmeraldPill(
+                                                text = "Reject",
+                                                accentColor = ErrorRed,
+                                                borderColor = ErrorRed.copy(alpha = 0.4f),
+                                                onClick = { rejectWithdrawalTarget = w }
+                                            )
+                                            SolidEmeraldButton(
+                                                text = "Mark Paid (UTR)",
+                                                icon = Icons.Outlined.CheckCircle,
+                                                height = 40.dp,
+                                                onClick = { payWithdrawalTarget = w },
+                                                modifier = Modifier.testTag("admin_mark_withdrawal_paid")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                 }
             } else {
                 ForestPromoBanner(

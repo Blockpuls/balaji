@@ -144,6 +144,62 @@ class PartnerRepository(
             firestore.collection("referrals").whereEqualTo("referrerId", uid)
         }
 
+    fun observeReferralWithdrawals(uid: String): Flow<List<ReferralWithdrawal>> =
+        observeQuery("referral_withdrawals") { firestore ->
+            firestore.collection("referral_withdrawals").whereEqualTo("userId", uid)
+        }
+
+    suspend fun publishPartnerReferralCode(uid: String, code: String, name: String) {
+        val cleanCode = code.trim().uppercase()
+        if (uid.isBlank() || cleanCode.length < 4) return
+        runCatching {
+            db.collection("referral_codes").document(cleanCode).set(
+                hashMapOf(
+                    "referrerId" to uid,
+                    "referrerRole" to "delivery_partner",
+                    "referrerName" to name.ifBlank { "Delivery Partner" },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            ).await()
+        }
+    }
+
+    suspend fun submitReferralWithdrawal(
+        uid: String,
+        userName: String,
+        userPhone: String,
+        upiId: String,
+        amount: Double,
+        availableBalance: Double
+    ): Result<Unit> = runCatching {
+        val verifiedUid = requireUserId(uid)
+        val cleanUpi = upiId.trim()
+        require(cleanUpi.length >= 5 && cleanUpi.contains("@")) {
+            "Sahi UPI ID enter karein (e.g., name@upi)."
+        }
+        require(amount >= 50.0) { "Minimum withdrawal ₹50 hai." }
+        require(amount <= availableBalance + 0.01) {
+            "Aapka available balance ₹${"%.0f".format(availableBalance)} hai. Isse zyada withdrawal nahi ho sakta."
+        }
+        db.collection("referral_withdrawals").add(
+            hashMapOf(
+                "userId" to verifiedUid,
+                "userRole" to "delivery_partner",
+                "userName" to userName.trim().ifBlank { "Delivery Partner" },
+                "userPhone" to userPhone.trim(),
+                "upiId" to cleanUpi,
+                "amount" to amount,
+                "status" to "Pending",
+                "utr" to "",
+                "rejectionReason" to "",
+                "paidBy" to "",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { if (it is CancellationException) throw it }
+
     fun observeSupportTickets(uid: String): Flow<List<SupportTicket>> =
         observeQuery("support_tickets") { firestore ->
             firestore.collection("support_tickets").whereEqualTo("userId", uid)
@@ -359,19 +415,26 @@ class PartnerRepository(
                     dateIst = today,
                     expectedShift = null
                 )
-                if (matchesHintOrder || tokenOk) {
-                    val usedKey = if (matchesHintOrder && hint != null) {
-                        "ORD:${hint.id}:$hintDate:$hintShift"
-                    } else {
-                        "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                val (shift4Ok, shift4Label, _) = com.example.util.OfflineCodeVerifier.verifyDailyShiftCode4(
+                    rawInput = cleanInput,
+                    dateIst = today,
+                    expectedShift = com.example.util.TimeAndUpiUtils.currentAmPmShift()
+                )
+                if (matchesHintOrder || tokenOk || shift4Ok) {
+                    val usedKey = when {
+                        matchesHintOrder && hint != null -> "ORD:${hint.id}:$hintDate:$hintShift"
+                        tokenOk -> "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                        else -> "" // Allow reusing 4-digit shift code across multiple customers
                     }
-                    if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                    if (usedKey.isNotBlank() && com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
                         return Result.failure(IllegalStateException("This delivery code has already been verified on this device."))
                     }
-                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
-                    val label = hint?.customerName?.ifBlank { "Customer" } ?: "Customer #$tokenInfo"
-                    val shiftLabel = hintShift.ifBlank { tokenShift }
-                    return Result.success("Offline Verified & delivered for $label ($shiftLabel).")
+                    if (usedKey.isNotBlank()) {
+                        com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                    }
+                    val label = hint?.customerName?.ifBlank { "Customer" } ?: if (shift4Ok) "Customer ($shift4Label)" else "Customer #$tokenInfo"
+                    val shiftLabel = if (shift4Ok) shift4Label else hintShift.ifBlank { tokenShift }
+                    return Result.success("Verified & delivered for $label ($shiftLabel · Code $cleanInput).")
                 }
             }
             Result.failure(IllegalStateException(e.message ?: "Verification failed. Please check your connection and try again."))
@@ -591,6 +654,55 @@ class PartnerRepository(
                 )
             } else {
                 return Result.failure(IllegalStateException(tokenInfo.ifBlank { "Invalid ya expired Customer Delivery Code ($cleanInput)." }))
+            }
+        }
+
+        // Fast-path for 4-digit NUMERICAL-ONLY AM/PM Delivery Code (Morning in AM, Evening in PM)
+        if (cleanInput.matches(Regex("^\\d{4}$"))) {
+            val activeShift = com.example.util.TimeAndUpiUtils.currentAmPmShift()
+            val (codeOk, codeShift, codeMsg) = com.example.util.OfflineCodeVerifier.verifyDailyShiftCode4(
+                rawInput = cleanInput,
+                dateIst = today,
+                expectedShift = activeShift
+            )
+            if (codeOk) {
+                runCatching {
+                    val verifiedUid = Firebase.auth.currentUser?.uid
+                    if (!verifiedUid.isNullOrBlank()) {
+                        db.collection("delivery_verification_logs").add(
+                            hashMapOf(
+                                "partnerId" to verifiedUid,
+                                "customerId" to "",
+                                "factoryId" to effectiveFactoryId,
+                                "deliveryOrderId" to "",
+                                "groupCode" to cleanInput,
+                                "verifiedQuantity" to 1,
+                                "dateString" to today,
+                                "shift" to codeShift,
+                                "result" to "SUCCESS",
+                                "failureReason" to "",
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                return Result.success(
+                    RapidVerifyOutcome(
+                        totalQuantity = 1,
+                        items = listOf(BeneficiaryLineItem(label = "$codeShift Delivery #$cleanInput", quantity = 1)),
+                        shift = codeShift,
+                        factoryName = effectiveFactoryId,
+                        message = "Delivery Verified! ($codeShift Shift · Code $cleanInput)"
+                    )
+                )
+            } else {
+                // Fall through to order matching just in case a Firestore order has a custom 4-digit code
+                val matchedAny = candidateOrders.any {
+                    it.verificationCode.trim() == cleanInput || it.groupCode.trim() == cleanInput
+                }
+                if (!matchedAny) {
+                    return Result.failure(IllegalStateException(codeMsg.ifBlank { "Galat 4-digit code ($cleanInput). Active $activeShift code enter karein." }))
+                }
             }
         }
 

@@ -53,6 +53,16 @@ object TimeAndUpiUtils {
         }
     }
 
+    /** Returns true when current IST time is AM (00:00 - 11:59), false when PM (12:00 - 23:59). */
+    fun isCurrentShiftAm(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return istHourOfDay(nowMillis) < 12
+    }
+
+    /** Returns "Morning" during AM IST hours and "Evening" during PM IST hours. */
+    fun currentAmPmShift(nowMillis: Long = System.currentTimeMillis()): String {
+        return if (isCurrentShiftAm(nowMillis)) "Morning" else "Evening"
+    }
+
     fun shiftAvailabilityLabel(shift: String, nowMillis: Long = System.currentTimeMillis()): String {
         return if (shift.equals("Evening", ignoreCase = true)) {
             if (isEveningQrOpen(nowMillis)) "Evening QR/OTP Active (1:00 PM IST+)"

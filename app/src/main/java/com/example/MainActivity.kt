@@ -21,6 +21,9 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.customer.CustomerMainScreen
 import com.example.ui.partner.PartnerMainScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.LocalThemeController
+import com.example.util.ThemeController
+import com.example.util.ThemePrefs
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -33,12 +36,24 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            MyApplicationTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    MainAppRouter()
+            var isDarkMode by remember { mutableStateOf(ThemePrefs.isDarkMode(this)) }
+            val themeController = remember(isDarkMode) {
+                ThemeController(
+                    isDarkMode = isDarkMode,
+                    onSetDarkMode = { enabled ->
+                        isDarkMode = enabled
+                        ThemePrefs.setDarkMode(this, enabled)
+                    }
+                )
+            }
+            CompositionLocalProvider(LocalThemeController provides themeController) {
+                MyApplicationTheme(darkTheme = isDarkMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        MainAppRouter()
+                    }
                 }
             }
         }

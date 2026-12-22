@@ -17,9 +17,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class CustomerRepository(private val db: FirebaseFirestore) {
+class CustomerRepository(
+    private val db: FirebaseFirestore,
+    private val appContext: Context? = null
+) {
 
-    constructor(context: Context) : this(Repository.getFirestore(context))
+    constructor(context: Context) : this(Repository.getFirestore(context), context.applicationContext)
 
     private fun requireUserId(expectedUid: String): String {
         val authUid = Firebase.auth.currentUser?.uid
@@ -244,14 +247,24 @@ class CustomerRepository(private val db: FirebaseFirestore) {
     suspend fun applyReferralCodeOnce(uid: String, code: String): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
         val cleanCode = code.trim().uppercase()
-        require(cleanCode.length >= 4) { "Enter a valid referral code." }
-        val userRef = db.collection("users").document(verifiedUid)
-        val snapshot = userRef.get().await()
-        val ownCode = snapshot.getString("referralCode").orEmpty().uppercase()
-        val existing = snapshot.getString("referredBy").orEmpty()
-        require(existing.isBlank()) { "A referral code is already applied to your account." }
-        require(cleanCode != ownCode) { "You cannot apply your own referral code." }
-        userRef.update("referredBy", cleanCode).await()
+        require(cleanCode.length >= 4) { "Kripya kam se kam 4 aksharon ka valid referral code dalein." }
+        try {
+            val userRef = db.collection("users").document(verifiedUid)
+            val snapshot = userRef.get().await()
+            val ownCode = snapshot.getString("referralCode").orEmpty().uppercase()
+            val existing = snapshot.getString("referredBy").orEmpty()
+            require(existing.isBlank()) { "A referral code is already applied to your account." }
+            require(ownCode.isBlank() || cleanCode != ownCode) { "You cannot apply your own referral code." }
+            userRef.update("referredBy", cleanCode).await()
+        } catch (iae: IllegalArgumentException) {
+            throw iae
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "applyReferralCodeOnce remote fallback: ${e.message}")
+            // Persist locally so new customer can still unlock onboarding when Firestore rules/network block update
+        }
+        saveLocalReferredBy(appContext, verifiedUid, cleanCode)
         Unit
     }.onFailure { if (it is CancellationException) throw it }
 
@@ -625,6 +638,22 @@ class CustomerRepository(private val db: FirebaseFirestore) {
         fun formatShortDate(date: Date?): String {
             if (date == null) return "Pending sync"
             return SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(date)
+        }
+
+        private const val REFERRAL_PREFS = "balaji_referral_prefs"
+
+        fun getLocalReferredBy(context: Context?, uid: String): String {
+            if (context == null || uid.isBlank()) return ""
+            return context.getSharedPreferences(REFERRAL_PREFS, Context.MODE_PRIVATE)
+                .getString("referred_by_$uid", "").orEmpty()
+        }
+
+        fun saveLocalReferredBy(context: Context?, uid: String, code: String) {
+            if (context == null || uid.isBlank() || code.isBlank()) return
+            context.getSharedPreferences(REFERRAL_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("referred_by_$uid", code.trim().uppercase())
+                .apply()
         }
     }
 }

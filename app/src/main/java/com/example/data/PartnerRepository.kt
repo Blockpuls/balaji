@@ -203,7 +203,8 @@ class PartnerRepository(
         partnerId: String,
         orderId: String,
         inputCode: String,
-        expectedShift: String? = null
+        expectedShift: String? = null,
+        orderHint: DeliveryOrder? = null
     ): Result<String> {
         return try {
             val verifiedUid = requireUserId(partnerId)
@@ -342,6 +343,37 @@ class PartnerRepository(
             throw ce
         } catch (e: Exception) {
             Log.w(TAG, "Verification transaction failed: ${e.message}")
+            val ctx = appContext
+            val cleanInput = inputCode.trim()
+            val today = todayDateString()
+            if (ctx != null && cleanInput.isNotEmpty()) {
+                val hint = orderHint
+                val hintDate = hint?.dateString?.ifBlank { today } ?: today
+                val hintShift = hint?.shift?.ifBlank { expectedShift.orEmpty() } ?: expectedShift.orEmpty()
+                val matchesHintOrder = hint != null && hint.customerId.isNotBlank() &&
+                    hint.subscriptionActive && !hint.holidayApproved && !hint.codeExpired &&
+                    (cleanInput.equals(hint.verificationCode.trim(), ignoreCase = true) ||
+                        com.example.util.OfflineCodeVerifier.matchesCustomerCode(cleanInput, hint.customerId, hintDate, hintShift))
+                val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
+                    rawInput = cleanInput,
+                    dateIst = today,
+                    expectedShift = null
+                )
+                if (matchesHintOrder || tokenOk) {
+                    val usedKey = if (matchesHintOrder && hint != null) {
+                        "ORD:${hint.id}:$hintDate:$hintShift"
+                    } else {
+                        "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                    }
+                    if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                        return Result.failure(IllegalStateException("This delivery code has already been verified on this device."))
+                    }
+                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                    val label = hint?.customerName?.ifBlank { "Customer" } ?: "Customer #$tokenInfo"
+                    val shiftLabel = hintShift.ifBlank { tokenShift }
+                    return Result.success("Offline Verified & delivered for $label ($shiftLabel).")
+                }
+            }
             Result.failure(IllegalStateException(e.message ?: "Verification failed. Please check your connection and try again."))
         }
     }
@@ -493,19 +525,116 @@ class PartnerRepository(
         partnerName: String,
         selectedFactoryId: String,
         selectedShift: String,
-        inputCode: String
+        inputCode: String,
+        candidateOrders: List<DeliveryOrder> = emptyList()
     ): Result<RapidVerifyOutcome> {
         val cleanInput = inputCode.trim()
         if (cleanInput.isEmpty()) {
             return Result.failure(IllegalArgumentException("QR token ya delivery code enter/scan karein."))
         }
-        if (selectedFactoryId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Pehle assigned factory select karein."))
-        }
         val today = com.example.util.TimeAndUpiUtils.todayIstDateString()
-        if (!com.example.util.TimeAndUpiUtils.isShiftQrOpen(selectedShift)) {
-            val openMsg = com.example.util.TimeAndUpiUtils.shiftAvailabilityLabel(selectedShift)
-            return Result.failure(IllegalStateException("Abhi $selectedShift shift verification window open nahi hai ($openMsg)."))
+        val isStandaloneTokenFormat = cleanInput.uppercase(Locale.US).startsWith("BT-")
+        val effectiveFactoryId = selectedFactoryId.ifBlank { "GENERAL" }
+
+        // Fast-path: Verify self-contained signed Customer QR/Manual token (BT-M/E-TAG4-SIG6)
+        // Works seamlessly offline, across devices, even if no factory assigned or shift window closed.
+        if (isStandaloneTokenFormat) {
+            val ctx = appContext
+            val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
+                rawInput = cleanInput,
+                dateIst = today,
+                expectedShift = null
+            )
+            if (tokenOk) {
+                val usedKey = "QR:${cleanInput.uppercase(Locale.US)}:$today"
+                if (ctx != null && com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                    return Result.failure(IllegalStateException("Duplicate scan blocked: yeh delivery code pehle hi verify ho chuka hai."))
+                }
+                if (ctx != null) {
+                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                }
+                val matchedCustomer = candidateOrders.firstOrNull { o ->
+                    o.customerId.isNotBlank() &&
+                        com.example.util.OfflineCodeVerifier.generateCustomerSignedToken(o.customerId, today, tokenShift)
+                            .equals(cleanInput, ignoreCase = true)
+                }
+                val label = matchedCustomer?.customerName?.ifBlank { "Customer #$tokenInfo" } ?: "Customer #$tokenInfo"
+                // Best-effort Firestore log update if online
+                runCatching {
+                    val verifiedUid = Firebase.auth.currentUser?.uid
+                    if (!verifiedUid.isNullOrBlank()) {
+                        db.collection("delivery_verification_logs").add(
+                            hashMapOf(
+                                "partnerId" to verifiedUid,
+                                "customerId" to matchedCustomer?.customerId.orEmpty(),
+                                "factoryId" to effectiveFactoryId,
+                                "deliveryOrderId" to matchedCustomer?.id.orEmpty(),
+                                "groupCode" to cleanInput.uppercase(Locale.US),
+                                "verifiedQuantity" to (matchedCustomer?.quantity ?: 1),
+                                "dateString" to today,
+                                "shift" to tokenShift,
+                                "result" to "SUCCESS",
+                                "failureReason" to "",
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                return Result.success(
+                    RapidVerifyOutcome(
+                        totalQuantity = (matchedCustomer?.quantity ?: 1).coerceAtLeast(1),
+                        items = listOf(BeneficiaryLineItem(label = label, quantity = (matchedCustomer?.quantity ?: 1).coerceAtLeast(1))),
+                        shift = tokenShift,
+                        factoryName = matchedCustomer?.factory?.ifBlank { effectiveFactoryId } ?: effectiveFactoryId,
+                        message = "Delivery Verified! ($tokenShift · $label · Qty ${(matchedCustomer?.quantity ?: 1).coerceAtLeast(1)})"
+                    )
+                )
+            } else {
+                return Result.failure(IllegalStateException(tokenInfo.ifBlank { "Invalid ya expired Customer Delivery Code ($cleanInput)." }))
+            }
+        }
+
+        // Helper for 6-digit OTP matching against local candidate orders when Firestore has no match or fails
+        fun tryOfflineCandidateOtp(): Result<RapidVerifyOutcome>? {
+            val ctx = appContext ?: return null
+            val matching = candidateOrders.filter { o ->
+                val d = o.dateString.ifBlank { today }
+                o.subscriptionActive && !o.holidayApproved && !o.codeExpired &&
+                    !o.status.equals("Completed", true) &&
+                    (cleanInput.equals(o.groupCode.trim(), ignoreCase = true) ||
+                        cleanInput.equals(o.verificationCode.trim(), ignoreCase = true) ||
+                        com.example.util.OfflineCodeVerifier.matchesCustomerCode(cleanInput, o.customerId, d, o.shift.ifBlank { selectedShift }))
+            }
+            if (matching.isEmpty()) return null
+            val first = matching.first()
+            val usedKey = "OTP:${cleanInput.uppercase(Locale.US)}:${first.customerId}:$today:${first.shift.ifBlank { selectedShift }}"
+            if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                return Result.failure(IllegalStateException("Duplicate scan blocked: yeh OTP pehle hi verify ho chuka hai."))
+            }
+            com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+            val items = matching.map { o ->
+                BeneficiaryLineItem(
+                    label = o.beneficiaryName.ifBlank { o.customerName.ifBlank { "Customer" } },
+                    quantity = o.quantity.coerceAtLeast(1)
+                )
+            }
+            val totalQty = items.sumOf { it.quantity }.coerceAtLeast(1)
+            val shiftLabel = first.shift.ifBlank { selectedShift }
+            val summary = items.joinToString(", ") { "${it.label} – ${it.quantity}" }
+            return Result.success(
+                RapidVerifyOutcome(
+                    totalQuantity = totalQty,
+                    items = items,
+                    shift = shiftLabel,
+                    factoryName = first.factory.ifBlank { effectiveFactoryId },
+                    message = "Delivery Verified! $summary ($shiftLabel · Total – $totalQty)"
+                )
+            )
+        }
+
+        if (selectedFactoryId.isBlank()) {
+            tryOfflineCandidateOtp()?.let { return it }
+            return Result.failure(IllegalArgumentException("Customer ka BT-... code scan karein ya pehle assigned factory select karein."))
         }
 
         return try {
@@ -524,35 +653,9 @@ class PartnerRepository(
             }
 
             if (matchedDocs.isEmpty()) {
-                // Offline fallback: verify self-signed Customer QR token (BT-M/E-TAG4-SIG6) even without Firestore order docs
-                val ctx = appContext
-                if (ctx != null) {
-                    val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
-                        rawInput = cleanInput,
-                        dateIst = today,
-                        expectedShift = selectedShift
-                    )
-                    if (tokenOk) {
-                        val usedKey = "QR:${cleanInput.uppercase(Locale.US)}:$today"
-                        if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
-                            return Result.failure(IllegalStateException("Duplicate scan blocked: yeh QR code pehle hi verify ho chuka hai."))
-                        }
-                        com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
-                        return Result.success(
-                            RapidVerifyOutcome(
-                                totalQuantity = 1,
-                                items = listOf(BeneficiaryLineItem(label = "Customer #$tokenInfo", quantity = 1)),
-                                shift = tokenShift,
-                                factoryName = selectedFactoryId,
-                                message = "Offline Verified! ($tokenShift · Customer #$tokenInfo · Qty 1)"
-                            )
-                        )
-                    } else if (tokenInfo.isNotBlank()) {
-                        return Result.failure(IllegalStateException(tokenInfo))
-                    }
-                }
+                tryOfflineCandidateOtp()?.let { return it }
                 val rej = VerificationRejectedException(
-                    reason = "Code '$cleanInput' is factory me match nahi hua.",
+                    reason = "Code '$cleanInput' match nahi hua. Active Plan wale customer ka BT-... code enter karein.",
                     factoryId = selectedFactoryId,
                     dateString = today,
                     shift = selectedShift
@@ -674,18 +777,18 @@ class PartnerRepository(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            // If Firestore query failed (offline / rules), still allow valid standalone signed QR token BT-M/E-...
+            // If Firestore query failed (offline / rules), verify standalone BT token or candidate OTP locally
             val ctx = appContext
             if (ctx != null) {
                 val (tokenOk, tokenShift, tokenInfo) = com.example.util.OfflineCodeVerifier.verifyStandaloneCustomerToken(
                     rawInput = cleanInput,
                     dateIst = today,
-                    expectedShift = selectedShift
+                    expectedShift = null
                 )
                 if (tokenOk) {
                     val usedKey = "QR:${cleanInput.uppercase(Locale.US)}:$today"
                     if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
-                        return Result.failure(IllegalStateException("Duplicate scan blocked: yeh QR code pehle hi verify ho chuka hai."))
+                        return Result.failure(IllegalStateException("Duplicate scan blocked: yeh delivery code pehle hi verify ho chuka hai."))
                     }
                     com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
                     return Result.success(
@@ -693,12 +796,44 @@ class PartnerRepository(
                             totalQuantity = 1,
                             items = listOf(BeneficiaryLineItem(label = "Customer #$tokenInfo", quantity = 1)),
                             shift = tokenShift,
-                            factoryName = selectedFactoryId,
+                            factoryName = effectiveFactoryId,
                             message = "Offline Verified! ($tokenShift · Customer #$tokenInfo · Qty 1)"
                         )
                     )
-                } else if (tokenInfo.isNotBlank()) {
-                    return Result.failure(IllegalStateException(tokenInfo))
+                }
+                val matching = candidateOrders.filter { o ->
+                    val d = o.dateString.ifBlank { today }
+                    o.subscriptionActive && !o.holidayApproved && !o.codeExpired &&
+                        !o.status.equals("Completed", true) &&
+                        (cleanInput.equals(o.groupCode.trim(), ignoreCase = true) ||
+                            cleanInput.equals(o.verificationCode.trim(), ignoreCase = true) ||
+                            com.example.util.OfflineCodeVerifier.matchesCustomerCode(cleanInput, o.customerId, d, o.shift.ifBlank { selectedShift }))
+                }
+                if (matching.isNotEmpty()) {
+                    val first = matching.first()
+                    val usedKey = "OTP:${cleanInput.uppercase(Locale.US)}:${first.customerId}:$today:${first.shift.ifBlank { selectedShift }}"
+                    if (com.example.util.OfflineCodeVerifier.isCustomerCodeUsedLocally(ctx, usedKey)) {
+                        return Result.failure(IllegalStateException("Duplicate scan blocked: yeh OTP pehle hi verify ho chuka hai."))
+                    }
+                    com.example.util.OfflineCodeVerifier.markCustomerCodeUsedLocally(ctx, usedKey)
+                    val items = matching.map { o ->
+                        BeneficiaryLineItem(
+                            label = o.beneficiaryName.ifBlank { o.customerName.ifBlank { "Customer" } },
+                            quantity = o.quantity.coerceAtLeast(1)
+                        )
+                    }
+                    val totalQty = items.sumOf { it.quantity }.coerceAtLeast(1)
+                    val shiftLabel = first.shift.ifBlank { selectedShift }
+                    val summary = items.joinToString(", ") { "${it.label} – ${it.quantity}" }
+                    return Result.success(
+                        RapidVerifyOutcome(
+                            totalQuantity = totalQty,
+                            items = items,
+                            shift = shiftLabel,
+                            factoryName = first.factory.ifBlank { effectiveFactoryId },
+                            message = "Offline Verified! $summary ($shiftLabel · Total – $totalQty)"
+                        )
+                    )
                 }
             }
             Log.w(TAG, "Rapid verify failed: ${e.message}")

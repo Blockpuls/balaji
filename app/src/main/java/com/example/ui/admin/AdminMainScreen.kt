@@ -502,6 +502,7 @@ private fun AdminMoreMenuScreen(
                     DetailNavigationRow(Icons.Outlined.AutoAwesome, "Admin AI Assistant", "Query business status", onOpenAi, showDivider = false)
                 }
             }
+            com.example.util.ThemeModeToggleCard()
             SolidEmeraldButton(text = "Log Out", icon = Icons.AutoMirrored.Outlined.Logout, containerColor = ErrorRed, onClick = onSignOut, modifier = Modifier.fillMaxWidth())
             Spacer(modifier = Modifier.height(12.dp))
         }

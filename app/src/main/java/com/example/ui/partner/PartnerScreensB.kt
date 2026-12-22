@@ -1,6 +1,7 @@
 package com.example.ui.partner
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -638,6 +639,59 @@ fun PartnerSupportScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val ctx = LocalContext.current
+            HairlineCard(modifier = Modifier.fillMaxWidth(), borderColor = EmeraldPrimary.copy(alpha = 0.45f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Contact Support", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        SoftTag("WhatsApp Only", TagMintBg, TagMintFg)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Outlined.Chat, contentDescription = "WhatsApp Only", tint = EmeraldPrimary)
+                        Column {
+                            Text("WhatsApp (Only Message)", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                            Text(com.example.util.SupportConstants.WHATSAPP_DISPLAY, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Outlined.Email, contentDescription = "Support Email", tint = EmeraldPrimary)
+                        Column {
+                            Text("Email", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                            Text(com.example.util.SupportConstants.SUPPORT_EMAIL, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SolidEmeraldButton(
+                            text = "WhatsApp",
+                            icon = Icons.Outlined.Chat,
+                            onClick = {
+                                val waIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://wa.me/${com.example.util.SupportConstants.WHATSAPP_DIGITS}")
+                                )
+                                runCatching { ctx.startActivity(waIntent) }
+                            },
+                            modifier = Modifier.weight(1f).testTag("partner_support_whatsapp_button")
+                        )
+                        OutlinedEmeraldPill(
+                            text = "Email",
+                            icon = Icons.Outlined.Email,
+                            onClick = {
+                                val mailIntent = Intent(
+                                    Intent.ACTION_SENDTO,
+                                    Uri.parse("mailto:${com.example.util.SupportConstants.SUPPORT_EMAIL}")
+                                )
+                                runCatching { ctx.startActivity(mailIntent) }
+                            },
+                            modifier = Modifier.testTag("partner_support_email_button")
+                        )
+                    }
+                }
+            }
             ForestPromoBanner(
                 title = "Need quick help with routes or tiffin rules?",
                 actionText = "Ask AI Assistant",

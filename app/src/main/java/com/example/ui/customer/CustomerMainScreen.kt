@@ -72,8 +72,30 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val selectedPlan by vm.selectedPlan.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val banner by vm.banner.collectAsStateWithLifecycle()
+    val localReferredBy by vm.localReferredBy.collectAsStateWithLifecycle()
 
     var route by remember { mutableStateOf(CustomerRoute.HOME) }
+    var referralCheckSettled by remember { mutableStateOf(false) }
+    LaunchedEffect(profile) {
+        if (profile != null) {
+            referralCheckSettled = true
+        } else {
+            kotlinx.coroutines.delay(1200)
+            referralCheckSettled = true
+        }
+    }
+    val hasAppliedReferral = !profile?.referredBy.isNullOrBlank() || localReferredBy.isNotBlank()
+    if (referralCheckSettled && !hasAppliedReferral) {
+        CustomerMandatoryReferralGate(
+            email = email,
+            isBusy = isBusy,
+            banner = banner,
+            onDismissBanner = vm::clearBanner,
+            onApplyReferral = { code -> vm.applyReferralCode(code) },
+            onSignOut = onSignOut
+        )
+        return
+    }
     val activeSub = remember(subscriptions) {
         subscriptions.firstOrNull { CustomerRepository.isSubscriptionTrulyActive(it) }
     }
@@ -726,6 +748,8 @@ private fun CustomerMoreMenuScreen(
                 }
             }
 
+            com.example.util.ThemeModeToggleCard()
+
             SolidEmeraldButton(
                 text = "Logout",
                 icon = Icons.AutoMirrored.Outlined.Logout,
@@ -734,6 +758,99 @@ private fun CustomerMoreMenuScreen(
                 modifier = Modifier.fillMaxWidth().testTag("customer_logout_button")
             )
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun CustomerMandatoryReferralGate(
+    email: String,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onApplyReferral: (String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    var referralInput by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        HairlineCard(
+            modifier = Modifier.fillMaxWidth(),
+            borderColor = EmeraldPrimary.copy(alpha = 0.5f)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CardGiftcard,
+                        contentDescription = "Referral Code Required",
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Referral Code Required",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "Aage badhne aur app features use karne ke liye referral code dalna zaroori (mandatory) hai.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                CustomerFeedbackBanner(banner, onDismissBanner)
+                OutlinedTextField(
+                    value = referralInput,
+                    onValueChange = { referralInput = it.uppercase() },
+                    label = { Text("Enter Referral Code *") },
+                    placeholder = { Text("e.g., BT1234") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mandatory_referral_input")
+                )
+                SolidEmeraldButton(
+                    text = if (isBusy) "Verifying..." else "Verify & Continue",
+                    icon = Icons.Outlined.CheckCircle,
+                    enabled = !isBusy && referralInput.trim().length >= 4,
+                    onClick = { onApplyReferral(referralInput.trim()) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mandatory_referral_submit")
+                )
+                OutlinedEmeraldPill(
+                    text = "Sign Out",
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mandatory_referral_logout")
+                )
+            }
         }
     }
 }

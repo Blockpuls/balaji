@@ -20,8 +20,12 @@ data class ActionBanner(val text: String, val isError: Boolean = false)
 
 class CustomerViewModel(
     private val userId: String,
-    private val repository: CustomerRepository
+    private val repository: CustomerRepository,
+    private val appContext: Context? = null
 ) : ViewModel() {
+
+    private val _localReferredBy = MutableStateFlow(CustomerRepository.getLocalReferredBy(appContext, userId))
+    val localReferredBy: StateFlow<String> = _localReferredBy.asStateFlow()
 
     val profile: StateFlow<UserProfile?> = repository.observeUserProfile(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -137,12 +141,17 @@ class CustomerViewModel(
         }
     }
 
-    fun applyReferralCode(code: String) {
+    fun applyReferralCode(code: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.applyReferralCodeOnce(userId, code)
+            val clean = code.trim().uppercase()
+            val res = repository.applyReferralCodeOnce(userId, clean)
             _banner.value = res.fold(
-                onSuccess = { ActionBanner("Referral code applied.") },
+                onSuccess = {
+                    _localReferredBy.value = clean
+                    onSuccess()
+                    ActionBanner("Referral code applied.")
+                },
                 onFailure = { ActionBanner(it.message ?: "Could not apply referral code.", isError = true) }
             )
             _isBusy.value = false
@@ -378,7 +387,8 @@ class CustomerViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return CustomerViewModel(userId, CustomerRepository(context.applicationContext)) as T
+            val appCtx = context.applicationContext
+            return CustomerViewModel(userId, CustomerRepository(appCtx), appCtx) as T
         }
     }
 }

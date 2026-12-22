@@ -166,15 +166,9 @@ fun PartnerRapidScannerScreen(
             focusTrigger++
             return
         }
-        if (activeFactoryId.isBlank()) {
-            duplicateWarning = "Pehle apni assigned factory select karein."
-            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 180) }
-            codeInput = ""
-            focusTrigger++
-            return
-        }
-        if (!shiftOpen) {
-            duplicateWarning = TimeAndUpiUtils.shiftAvailabilityLabel(selectedShift)
+        val isStandaloneToken = token.uppercase().startsWith("BT-")
+        if (!isStandaloneToken && activeFactoryId.isBlank()) {
+            duplicateWarning = "Pehle apni assigned factory select karein, ya customer ka BT-... code enter karein."
             runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 180) }
             codeInput = ""
             focusTrigger++
@@ -184,7 +178,7 @@ fun PartnerRapidScannerScreen(
         lastScannedToken = token
         lastScannedTimeMs = now
         codeInput = ""
-        onVerifyCode(activeFactoryId, selectedShift, token) { ok ->
+        onVerifyCode(activeFactoryId.ifBlank { "GENERAL" }, selectedShift, token) { ok ->
             runCatching {
                 toneGen?.startTone(
                     if (ok) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK,
@@ -360,7 +354,7 @@ fun PartnerRapidScannerScreen(
                         SolidEmeraldButton(
                             text = if (isBusy) "Verifying..." else "Verify & Ready for Next",
                             icon = Icons.Outlined.QrCodeScanner,
-                            enabled = !isBusy && activeFactoryId.isNotBlank() && codeInput.isNotBlank() && shiftOpen,
+                            enabled = !isBusy && codeInput.isNotBlank(),
                             onClick = { triggerVerify() },
                             modifier = Modifier.fillMaxWidth().testTag("rapid_scanner_verify_button")
                         )

@@ -42,8 +42,14 @@ class PartnerViewModel(
     val assignedOrders: StateFlow<List<DeliveryOrder>> = repository.observeAssignedOrders(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val verificationLogs: StateFlow<List<VerificationLog>> = repository.observeVerificationLogs(userId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _localVerificationLogs = MutableStateFlow<List<VerificationLog>>(emptyList())
+
+    val verificationLogs: StateFlow<List<VerificationLog>> = kotlinx.coroutines.flow.combine(
+        repository.observeVerificationLogs(userId),
+        _localVerificationLogs
+    ) { remote, local ->
+        (local + remote).distinctBy { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val factoryRequests: StateFlow<List<FactoryRequest>> = repository.observeFactoryRequests(userId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -135,9 +141,24 @@ class PartnerViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.verifyAndCompleteDelivery(userId, orderId, code, expectedShift)
+            val hint = (assignedOrders.value + factoryOrders.value).firstOrNull { it.id == orderId }
+            val res = repository.verifyAndCompleteDelivery(userId, orderId, code, expectedShift, hint)
             _banner.value = res.fold(
                 onSuccess = { msg ->
+                    _localVerificationLogs.value = listOf(
+                        VerificationLog(
+                            id = "local_${System.currentTimeMillis()}",
+                            partnerId = userId,
+                            customerId = hint?.customerId.orEmpty(),
+                            factoryId = hint?.factoryId.orEmpty(),
+                            deliveryOrderId = orderId,
+                            dateString = hint?.dateString?.ifBlank { com.example.util.TimeAndUpiUtils.todayIstDateString() }
+                                ?: com.example.util.TimeAndUpiUtils.todayIstDateString(),
+                            shift = hint?.shift.orEmpty().ifBlank { expectedShift.orEmpty() },
+                            result = "SUCCESS",
+                            failureReason = ""
+                        )
+                    ) + _localVerificationLogs.value
                     onSuccess()
                     ActionBanner(msg)
                 },
@@ -236,9 +257,23 @@ class PartnerViewModel(
             _isBusy.value = true
             val partnerName = partnerProfile.value?.name?.ifBlank { userProfile.value?.displayName.orEmpty() }
                 ?: userProfile.value?.displayName.orEmpty()
-            val res = repository.verifyRapidCodeOrBatch(userId, partnerName, factoryId, shift, code)
+            val candidates = (assignedOrders.value + factoryOrders.value).distinctBy { it.id }
+            val res = repository.verifyRapidCodeOrBatch(userId, partnerName, factoryId, shift, code, candidates)
             res.fold(
                 onSuccess = { outcome ->
+                    _localVerificationLogs.value = listOf(
+                        VerificationLog(
+                            id = "local_${System.currentTimeMillis()}",
+                            partnerId = userId,
+                            factoryId = factoryId,
+                            groupCode = code.trim().uppercase(),
+                            verifiedQuantity = outcome.totalQuantity,
+                            dateString = com.example.util.TimeAndUpiUtils.todayIstDateString(),
+                            shift = outcome.shift,
+                            result = "SUCCESS",
+                            failureReason = ""
+                        )
+                    ) + _localVerificationLogs.value
                     _rapidResult.value = true to outcome.message
                     _banner.value = ActionBanner(outcome.message)
                     onCompleted(true)

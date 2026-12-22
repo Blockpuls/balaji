@@ -18,7 +18,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -515,9 +519,18 @@ fun CustomerTodayTiffinScreen(
 
             if (todaysOrders.isEmpty()) {
                 val effectiveUid = userId.ifBlank { profile?.uid.orEmpty() }
-                if (effectiveUid.isNotBlank()) {
+                if (activeSub != null && effectiveUid.isNotBlank()) {
                     val todayIst = remember { com.example.util.TimeAndUpiUtils.todayIstDateString() }
-                    listOf("Morning", "Evening").forEach { shift ->
+                    val clipboard = LocalClipboardManager.current
+                    val ctx = LocalContext.current
+                    val planShifts = remember(activeSub.shift) {
+                        when {
+                            activeSub.shift.equals("Morning", ignoreCase = true) -> listOf("Morning")
+                            activeSub.shift.equals("Evening", ignoreCase = true) -> listOf("Evening")
+                            else -> listOf("Morning", "Evening")
+                        }
+                    }
+                    planShifts.forEach { shift ->
                         val otp = remember(effectiveUid, todayIst, shift) {
                             com.example.util.OfflineCodeVerifier.generateCustomerDailyOtp(effectiveUid, todayIst, shift)
                         }
@@ -538,29 +551,38 @@ fun CustomerTodayTiffinScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text("$shift Delivery Code", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    SoftTag("READY", TagMintBg, TagMintFg)
+                                    SoftTag("ACTIVE PLAN", TagMintBg, TagMintFg)
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("6-Digit OTP", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Delivery Verify Code (QR / Manual)", style = MaterialTheme.typography.labelSmall, color = InkTertiary)
                                         Text(
-                                            text = otp,
-                                            style = MaterialTheme.typography.displaySmall,
+                                            text = qrToken,
+                                            style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = DeepForest
                                         )
                                         Text(
-                                            text = "QR Token: $qrToken",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "6-Digit OTP: $otp",
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = EmeraldDarkText,
                                             fontWeight = FontWeight.SemiBold
                                         )
+                                        OutlinedEmeraldPill(
+                                            text = "Copy Code",
+                                            icon = Icons.Outlined.ContentCopy,
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(qrToken))
+                                                Toast.makeText(ctx, "Delivery code copied: $qrToken", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.testTag("copy_delivery_code_$shift")
+                                        )
                                         Text(
-                                            text = "Delivery boy ko yeh code ya QR dikhayein — bina internet/Firebase ke bhi verify hoga.",
+                                            text = "Delivery Partner ko yeh code ya QR dikhayein — offline bhi verify hoga.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -571,11 +593,17 @@ fun CustomerTodayTiffinScreen(
                             }
                         }
                     }
+                } else if (activeSub == null) {
+                    CustomerEmptyState(
+                        Icons.Outlined.Lock,
+                        "Active Plan Required",
+                        "Delivery code aur QR keval Active Tiffin Plan wale customers ke liye generate hota hai. Kripya pehle apna plan activate karein."
+                    )
                 } else {
                     CustomerEmptyState(
                         Icons.Outlined.LunchDining,
                         "No delivery scheduled yet",
-                        "Today's Morning/Evening delivery assignments and your 6-digit verification code will sync here automatically from Admin & Delivery Partner."
+                        "Today's Morning/Evening delivery assignments will sync here automatically."
                     )
                 }
             } else {
@@ -618,6 +646,13 @@ fun CustomerTodayTiffinScreen(
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                             if (order.verificationCode.isNotBlank() && !order.status.equals("Completed", true)) {
+                                if (activeSub == null) {
+                                    SoftTag(
+                                        text = "Active Plan Required — Code Hidden",
+                                        backgroundColor = StatusWarnBg,
+                                        contentColor = StatusWarnFg
+                                    )
+                                } else {
                                 val shiftOpen = com.example.util.TimeAndUpiUtils.isShiftQrOpen(order.shift)
                                 val shiftEligible = order.subscriptionActive && !order.holidayApproved && !order.codeExpired
                                 SoftTag(
@@ -664,6 +699,7 @@ fun CustomerTodayTiffinScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
                                 }
                             } else if (order.status.equals("Completed", true)) {
                                 Text(

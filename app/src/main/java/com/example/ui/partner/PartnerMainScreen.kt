@@ -423,6 +423,8 @@ private fun PartnerMoreMenuScreen(
                 }
             }
 
+            com.example.util.ThemeModeToggleCard()
+
             SolidEmeraldButton(
                 text = "Log Out",
                 icon = Icons.AutoMirrored.Outlined.Logout,

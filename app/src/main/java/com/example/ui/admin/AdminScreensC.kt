@@ -766,7 +766,8 @@ fun AdminSettingsScreen(
     var upiId by remember(config.upiId) { mutableStateOf(config.upiId) }
     var upiName by remember(config.upiAccountName) { mutableStateOf(config.upiAccountName) }
     var contact by remember(config.contactPhone) { mutableStateOf(config.contactPhone) }
-    var whatsapp by remember(config.whatsappNumber) { mutableStateOf(config.whatsappNumber) }
+    var whatsapp by remember(config.whatsappNumber) { mutableStateOf(config.whatsappNumber.ifBlank { com.example.util.SupportConstants.WHATSAPP_RAW }) }
+    var supportEmail by remember(config.supportEmail) { mutableStateOf(config.supportEmail.ifBlank { com.example.util.SupportConstants.SUPPORT_EMAIL }) }
     var instructions by remember(config.paymentInstructions) { mutableStateOf(config.paymentInstructions) }
     var holidayRules by remember(config.holidayRules) { mutableStateOf(config.holidayRules) }
     var rateText by remember(referralRate) { mutableStateOf(referralRate.toInt().toString()) }
@@ -785,7 +786,8 @@ fun AdminSettingsScreen(
                     OutlinedTextField(value = upiId, onValueChange = { upiId = it }, label = { Text("UPI ID") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = upiName, onValueChange = { upiName = it }, label = { Text("UPI Account Name") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = contact, onValueChange = { contact = it }, label = { Text("Contact Phone") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp Number") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = whatsapp, onValueChange = { whatsapp = it }, label = { Text("WhatsApp Number (WhatsApp Only)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = supportEmail, onValueChange = { supportEmail = it }, label = { Text("Support Email") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = instructions, onValueChange = { instructions = it }, label = { Text("Payment Instructions") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = holidayRules, onValueChange = { holidayRules = it }, label = { Text("Holiday Rules") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
@@ -811,6 +813,7 @@ fun AdminSettingsScreen(
                 onSaveConfig(
                     config.copy(
                         upiId = upiId, upiAccountName = upiName, contactPhone = contact, whatsappNumber = whatsapp,
+                        supportEmail = supportEmail,
                         paymentInstructions = instructions, holidayRules = holidayRules,
                         holidaysEnabled = holidaysEnabled, referralsEnabled = referralsEnabled,
                         walletEnabled = walletEnabled, reviewsEnabled = reviewsEnabled

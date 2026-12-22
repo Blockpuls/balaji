@@ -293,8 +293,8 @@ data class CustomerFeatureConfig(
     val appName: String = "Balaji Tiffin",
     val bannerText: String = "",
     val contactPhone: String = "",
-    val whatsappNumber: String = "",
-    val supportEmail: String = "",
+    val whatsappNumber: String = "7728982902",
+    val supportEmail: String = "vijaykumawat772787@gmail.com",
     val upiId: String = "paytmqr5ga4pv@ptys",
     val upiAccountName: String = "Balaji Tiffin",
     val defaultQrUrl: String = "", // HTTPS URL set by Admin; blank uses built-in default QR or dynamic UPI QR

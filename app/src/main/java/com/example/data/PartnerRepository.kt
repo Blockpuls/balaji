@@ -368,6 +368,7 @@ class PartnerRepository(
                     orderRef,
                     mapOf(
                         "status" to "Completed",
+                        "codeExpired" to true,
                         "completedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -398,6 +399,7 @@ class PartnerRepository(
             if (resolvedCustomerId.isNotBlank()) {
                 consumeActiveSubscriptionMeal(resolvedCustomerId, resolvedShift, resolvedQty, resolvedDate)
             }
+            recordPartnerEarning(verifiedUid, resolvedQty, resolvedDate, resolvedShift, "Delivery drop verified")
             val batchNote = advancePartnerActiveBatch(verifiedUid, resolvedFactoryId, resolvedShift, resolvedDate, resolvedQty)
             Result.success(successMessage + batchNote)
         } catch (rejected: VerificationRejectedException) {
@@ -1707,6 +1709,7 @@ class PartnerRepository(
                 db.collection("delivery_orders").document(order.id).update(
                     mapOf(
                         "status" to "Completed",
+                        "codeExpired" to true,
                         "assignedPartnerId" to partnerId,
                         "partnerName" to partnerName.ifBlank { order.partnerName },
                         "completedAt" to FieldValue.serverTimestamp()
@@ -1720,6 +1723,7 @@ class PartnerRepository(
                     processedCustomerIds.add(order.customerId)
                     consumeActiveSubscriptionMeal(order.customerId, shift, qty, dateString)
                 }
+                recordPartnerEarning(partnerId, qty, dateString, shift, "Delivered order for ${order.customerName.ifBlank { "Customer" }}")
                 completed.add(
                     order.copy(
                         status = "Completed",
@@ -1784,7 +1788,7 @@ class PartnerRepository(
                     "assignedPartnerId" to partnerId,
                     "partnerName" to partnerName.ifBlank { "Delivery Partner" },
                     "status" to "Completed",
-                    "codeExpired" to false,
+                    "codeExpired" to true,
                     "subscriptionActive" to true,
                     "holidayApproved" to false,
                     "dateString" to dateString,
@@ -1800,6 +1804,7 @@ class PartnerRepository(
                 if (createdOk) {
                     processedCustomerIds.add(sub.userId)
                     consumeActiveSubscriptionMeal(sub.userId, shift, qty, dateString)
+                    recordPartnerEarning(partnerId, qty, dateString, shift, "Auto-verified order for $custName")
                     completed.add(
                         DeliveryOrder(
                             id = detOrderId,
@@ -1827,6 +1832,34 @@ class PartnerRepository(
             }
         }
         return completed
+    }
+
+    private suspend fun recordPartnerEarning(
+        partnerId: String,
+        qty: Int,
+        dateString: String,
+        session: String,
+        description: String = "Delivery earnings"
+    ) {
+        if (partnerId.isBlank() || qty <= 0) return
+        runCatching {
+            val partnerSnap = db.collection("delivery_partners").document(partnerId).get().await()
+            val rate = (partnerSnap.get("perDeliveryRate") as? Number)?.toDouble()?.takeIf { it > 0.0 } ?: 15.0
+            val totalAmt = qty * rate
+            db.collection("partner_earnings").add(
+                hashMapOf(
+                    "partnerId" to partnerId,
+                    "amount" to totalAmt,
+                    "incentiveAmount" to 0.0,
+                    "description" to "$description ($qty tiffins · ₹${rate.toInt()}/drop)",
+                    "dateString" to dateString,
+                    "session" to session,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }.onFailure {
+            Log.w(TAG, "Failed to record partner earning: ${it.message}")
+        }
     }
 
     suspend fun markNotificationRead(uid: String, notification: AppNotification): Result<Unit> = runCatching {

@@ -395,7 +395,10 @@ fun CustomerReferralWalletScreen(
     var applyCodeInput by remember { mutableStateOf("") }
     var withdrawUpi by remember { mutableStateOf("") }
     var withdrawAmount by remember { mutableStateOf("") }
-    val code = profile?.referralCode.orEmpty()
+    val code = com.example.util.TimeAndUpiUtils.normalizePhone10(profile?.phone.orEmpty())
+        .ifBlank {
+            profile?.referralCode.orEmpty().takeIf { it.length == 10 && it.all(Char::isDigit) }.orEmpty()
+        }
 
     val validCredits = remember(referrals) {
         referrals.filter {
@@ -528,10 +531,10 @@ fun CustomerReferralWalletScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = code.ifBlank { "Generating..." },
-                                style = MaterialTheme.typography.headlineSmall,
+                                text = code.ifBlank { "Add mobile in Profile" },
+                                style = if (code.isNotBlank()) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = DeepForest
+                                color = if (code.isNotBlank()) DeepForest else StatusWarnFg
                             )
                             OutlinedEmeraldPill(
                                 text = if (copied) "Copied" else "Copy",
@@ -544,6 +547,14 @@ fun CustomerReferralWalletScreen(
                                 }
                             )
                         }
+                        if (code.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Aapka 10-digit mobile number hi aapka Referral Code hai.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldDarkText
+                            )
+                        }
                         if (profile?.referredBy.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Row(
@@ -553,15 +564,19 @@ fun CustomerReferralWalletScreen(
                             ) {
                                 OutlinedTextField(
                                     value = applyCodeInput,
-                                    onValueChange = { applyCodeInput = it },
-                                    label = { Text("Have a referral code?") },
+                                    onValueChange = { incoming -> applyCodeInput = incoming.filter(Char::isDigit).take(10) },
+                                    label = { Text("10-digit referrer mobile") },
+                                    placeholder = { Text("e.g. 7727879055") },
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                                    ),
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 SolidEmeraldButton(
                                     text = "Apply",
-                                    enabled = !isBusy,
+                                    enabled = !isBusy && applyCodeInput.length == 10,
                                     height = 48.dp,
                                     onClick = { onApplyCode(applyCodeInput) }
                                 )

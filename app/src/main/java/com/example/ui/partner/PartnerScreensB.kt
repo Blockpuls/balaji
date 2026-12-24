@@ -474,11 +474,13 @@ fun PartnerReferralsScreen(
                     title = "Earn ₹${commissionRate.toInt()} per customer renewal",
                     actionText = "Share Partner Code",
                     onActionClick = {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Join Balaji Tiffin using my partner code: $referralCode")
+                        if (referralCode.isNotBlank()) {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "Join Balaji Tiffin using my referral number: $referralCode")
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share referral number"))
                         }
-                        context.startActivity(Intent.createChooser(intent, "Share referral code"))
                     }
                 )
                 HairlineCard(modifier = Modifier.fillMaxWidth()) {
@@ -487,18 +489,25 @@ fun PartnerReferralsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("Your Referral Code", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(referralCode, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = DeepForest)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Your Referral Code (Mobile Number)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = referralCode.ifBlank { "Add mobile in Profile" },
+                                style = if (referralCode.isNotBlank()) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (referralCode.isNotBlank()) DeepForest else StatusWarnFg
+                            )
                         }
-                        OutlinedEmeraldPill(
-                            text = if (copied) "Copied" else "Copy",
-                            icon = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            onClick = {
-                                clipboard.setText(AnnotatedString(referralCode))
-                                copied = true
-                            }
-                        )
+                        if (referralCode.isNotBlank()) {
+                            OutlinedEmeraldPill(
+                                text = if (copied) "Copied" else "Copy",
+                                icon = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(referralCode))
+                                    copied = true
+                                }
+                            )
+                        }
                     }
                 }
                 IconMetricStrip(

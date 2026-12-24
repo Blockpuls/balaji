@@ -69,9 +69,12 @@ class PartnerViewModel(
     init {
         viewModelScope.launch {
             userProfile.collect { u ->
-                val code = u?.referralCode?.takeIf { it.isNotBlank() } ?: "BALAJI-P-${userId.take(6).uppercase()}"
-                val name = partnerProfile.value?.name?.ifBlank { u?.displayName.orEmpty() } ?: u?.displayName.orEmpty()
-                repository.publishPartnerReferralCode(userId, code, name)
+                val rawPhone = partnerProfile.value?.phone?.ifBlank { u?.phone.orEmpty() } ?: u?.phone.orEmpty()
+                val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(rawPhone)
+                if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+                    val name = partnerProfile.value?.name?.ifBlank { u?.displayName.orEmpty() } ?: u?.displayName.orEmpty()
+                    repository.publishPartnerReferralCode(userId, phone10, name)
+                }
             }
         }
     }

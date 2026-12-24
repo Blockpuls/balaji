@@ -69,8 +69,11 @@ class CustomerViewModel(
     init {
         viewModelScope.launch {
             profile.collect { p ->
-                if (p != null && p.referralCode.isNotBlank()) {
-                    repository.publishOwnReferralCode(userId, p.referralCode, p.role, p.displayName)
+                if (p != null) {
+                    val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(p.phone)
+                    if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+                        repository.publishOwnReferralCode(userId, phone10, p.role, p.displayName)
+                    }
                 }
             }
         }
@@ -139,15 +142,31 @@ class CustomerViewModel(
         address: String,
         factoryName: String,
         factoryGate: String,
-        photoUrl: String
+        photoUrl: String,
+        factoryId: String = "",
+        requireAllOnboardingFields: Boolean = false
     ) {
         viewModelScope.launch {
             _isBusy.value = true
             val res = repository.updateCustomerProfile(
-                userId, displayName, phone, address, factoryName, factoryGate, photoUrl
+                uid = userId,
+                displayName = displayName,
+                phone = phone,
+                address = address,
+                factoryName = factoryName,
+                factoryGate = factoryGate,
+                photoUrl = photoUrl,
+                factoryId = factoryId,
+                requireAllOnboardingFields = requireAllOnboardingFields
             )
             _banner.value = res.fold(
-                onSuccess = { ActionBanner("Profile saved to Firebase successfully.") },
+                onSuccess = {
+                    val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(phone)
+                    val msg = if (phone10.length == 10) {
+                        "Profile saved! Aapka referral code ab $phone10 hai."
+                    } else "Profile saved to Firebase successfully."
+                    ActionBanner(msg)
+                },
                 onFailure = { ActionBanner(it.message ?: "Failed to update profile.", isError = true) }
             )
             _isBusy.value = false
@@ -157,13 +176,18 @@ class CustomerViewModel(
     fun applyReferralCode(code: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
-            val clean = code.trim().uppercase()
-            val res = repository.applyReferralCodeOnce(userId, clean)
+            val clean = com.example.util.TimeAndUpiUtils.normalizePhone10(code)
+            val res = repository.applyReferralCodeOnce(userId, code)
             _banner.value = res.fold(
                 onSuccess = {
                     _localReferredBy.value = clean
                     onSuccess()
-                    ActionBanner("Referral code applied.")
+                    val msg = if (clean == com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+                        "Company referral code $clean verify ho gaya! Ab apni profile complete karein."
+                    } else {
+                        "Referral number $clean verify ho gaya! Ab apni profile complete karein."
+                    }
+                    ActionBanner(msg)
                 },
                 onFailure = { ActionBanner(it.message ?: "Could not apply referral code.", isError = true) }
             )

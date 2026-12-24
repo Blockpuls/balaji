@@ -90,7 +90,12 @@ service cloud.firestore {
         ) &&
         (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['referralCode']) ||
-          resource.data.get('referralCode', '') == ''
+          resource.data.get('referralCode', '') == '' ||
+          (
+            request.resource.data.referralCode is string &&
+            request.resource.data.referralCode.matches('^[0-9]{10}$') &&
+            request.resource.data.referralCode == request.resource.data.get('phone', '')
+          )
         )
       );
       allow delete: if false;
@@ -340,8 +345,15 @@ service cloud.firestore {
     match /referral_codes/{code} {
       allow get: if isAuthenticated();
       allow list: if isSuperAdmin();
-      allow create, update: if isSuperAdmin() || (
+      allow create: if isSuperAdmin() || (
         isAuthenticated() &&
+        code.matches('^[0-9]{10}$') &&
+        request.resource.data.referrerId == request.auth.uid
+      );
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        code.matches('^[0-9]{10}$') &&
+        resource.data.referrerId == request.auth.uid &&
         request.resource.data.referrerId == request.auth.uid
       );
       allow delete: if false;
@@ -357,7 +369,13 @@ service cloud.firestore {
         request.resource.data.status == 'Signed Up' &&
         request.resource.data.commissionEarned == 0
       );
-      allow update: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.referredUserId == request.auth.uid &&
+        resource.data.entryType == 'SIGNUP' &&
+        request.resource.data.commissionEarned == 0 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referredUserName', 'referredUserPhone'])
+      );
       allow delete: if false;
     }
 

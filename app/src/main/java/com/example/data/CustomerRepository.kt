@@ -171,10 +171,11 @@ class CustomerRepository(
         }
 
     suspend fun publishOwnReferralCode(uid: String, code: String, role: String, name: String) {
-        val cleanCode = code.trim().uppercase()
-        if (uid.isBlank() || cleanCode.length < 4) return
+        val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(code)
+        if (uid.isBlank() || phone10.isBlank()) return
+        if (phone10 == com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) return
         runCatching {
-            db.collection("referral_codes").document(cleanCode).set(
+            db.collection("referral_codes").document(phone10).set(
                 hashMapOf(
                     "referrerId" to uid,
                     "referrerRole" to role.ifBlank { "customer" },
@@ -283,80 +284,127 @@ class CustomerRepository(
         address: String,
         factoryName: String,
         factoryGate: String,
-        photoUrl: String
+        photoUrl: String,
+        factoryId: String = "",
+        requireAllOnboardingFields: Boolean = false
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
         val cleanName = displayName.trim()
+        val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(phone)
+        val cleanAddress = address.trim()
+        val cleanFactory = factoryName.trim()
         require(cleanName.length >= 2) { "Please enter your full name." }
+        if (requireAllOnboardingFields) {
+            require(phone10.length == 10) { "Kripya sahi 10-digit mobile number enter karein." }
+            require(cleanFactory.length >= 2) { "Kripya apni factory select ya enter karein." }
+            require(cleanAddress.length >= 4) { "Kripya apna poora delivery address enter karein." }
+        } else if (phone.isNotBlank()) {
+            require(phone10.length == 10) { "Kripya sahi 10-digit mobile number enter karein." }
+        }
+
         val payload = hashMapOf<String, Any>(
             "displayName" to cleanName,
-            "phone" to phone.trim(),
-            "address" to address.trim(),
-            "factoryName" to factoryName.trim(),
+            "phone" to phone10.ifBlank { phone.trim() },
+            "address" to cleanAddress,
+            "factoryName" to cleanFactory,
             "factoryGate" to factoryGate.trim(),
             "photoUrl" to photoUrl.trim()
         )
+        if (factoryId.isNotBlank()) {
+            payload["factoryId"] = factoryId.trim()
+        }
+        if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+            payload["referralCode"] = phone10
+        }
+        if (requireAllOnboardingFields || (phone10.length == 10 && cleanFactory.length >= 2 && cleanAddress.length >= 4)) {
+            payload["registrationCompleted"] = true
+        }
         db.collection("users").document(verifiedUid).update(payload).await()
+
+        // Publish user's 10-digit mobile number as their referral code
+        if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+            publishOwnReferralCode(verifiedUid, phone10, "customer", cleanName)
+        }
+        // Keep referrer dashboard signup row synced with customer's real name & mobile number
+        if (phone10.length == 10) {
+            runCatching {
+                db.collection("referrals").document("${verifiedUid}_signup").update(
+                    mapOf(
+                        "referredUserName" to cleanName,
+                        "referredUserPhone" to phone10
+                    )
+                ).await()
+            }
+        }
         Unit
     }.onFailure { if (it is CancellationException) throw it }
 
     suspend fun applyReferralCodeOnce(uid: String, code: String): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
-        val cleanCode = code.trim().uppercase()
-        require(cleanCode.length >= 4) { "Kripya kam se kam 4 aksharon ka valid referral code dalein." }
-        try {
-            val userRef = db.collection("users").document(verifiedUid)
-            val snapshot = userRef.get().await()
-            val ownCode = snapshot.getString("referralCode").orEmpty().uppercase()
-            val existing = snapshot.getString("referredBy").orEmpty()
-            require(existing.isBlank()) { "A referral code is already applied to your account." }
-            require(ownCode.isBlank() || cleanCode != ownCode) { "You cannot apply your own referral code." }
-            userRef.update("referredBy", cleanCode).await()
-
-            // Immediately link referred customer profile into referrer's Referral Dashboard
-            val dirSnap = runCatching {
-                db.collection("referral_codes").document(cleanCode).get().await()
-            }.getOrNull()
-            val referrerId = dirSnap?.getString("referrerId").orEmpty()
-            val referrerRole = dirSnap?.getString("referrerRole").orEmpty().ifBlank { "customer" }
-            if (referrerId.isNotBlank() && referrerId != verifiedUid) {
-                val signupDocId = "${verifiedUid}_signup"
-                val buyerName = snapshot.getString("displayName").orEmpty()
-                    .ifBlank { Firebase.auth.currentUser?.displayName.orEmpty() }
-                    .ifBlank { "New Customer" }
-                val buyerEmail = snapshot.getString("email").orEmpty()
-                    .ifBlank { Firebase.auth.currentUser?.email.orEmpty() }
-                val buyerPhone = snapshot.getString("phone").orEmpty()
-                runCatching {
-                    db.collection("referrals").document(signupDocId).set(
-                        hashMapOf(
-                            "referrerId" to referrerId,
-                            "referrerType" to referrerRole,
-                            "referrerCode" to cleanCode,
-                            "referredUserId" to verifiedUid,
-                            "referredUserName" to buyerName,
-                            "referredUserEmail" to buyerEmail,
-                            "referredUserPhone" to buyerPhone,
-                            "planActive" to false,
-                            "renewalCount" to 0,
-                            "commissionEarned" to 0.0,
-                            "entryType" to "SIGNUP",
-                            "reason" to "Signed up with referral code $cleanCode",
-                            "status" to "Signed Up",
-                            "createdAt" to FieldValue.serverTimestamp()
-                        ),
-                        com.google.firebase.firestore.SetOptions.merge()
-                    ).await()
-                }
-            }
-        } catch (iae: IllegalArgumentException) {
-            throw iae
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Log.w(TAG, "applyReferralCodeOnce remote fallback: ${e.message}")
-            // Persist locally so new customer can still unlock onboarding when Firestore rules/network block update
+        val cleanCode = com.example.util.TimeAndUpiUtils.normalizePhone10(code)
+        require(cleanCode.length == 10) {
+            "Kripya sahi 10-digit mobile referral code dalein (ya company code ${com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE})."
         }
+
+        val userRef = db.collection("users").document(verifiedUid)
+        val snapshot = userRef.get().await()
+        val ownPhone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(snapshot.getString("phone").orEmpty())
+        val existing = snapshot.getString("referredBy").orEmpty()
+        require(existing.isBlank()) { "A referral code is already applied to your account." }
+        require(ownPhone10.isBlank() || cleanCode != ownPhone10) {
+            "Aap apna khud ka mobile number referral code ke roop me use nahi kar sakte."
+        }
+
+        val isCompanyMaster = cleanCode == com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE
+        var referrerId = ""
+        var referrerRole = "customer"
+
+        if (!isCompanyMaster) {
+            val dirSnap = db.collection("referral_codes").document(cleanCode).get().await()
+            referrerId = dirSnap.getString("referrerId").orEmpty()
+            referrerRole = dirSnap.getString("referrerRole").orEmpty().ifBlank { "customer" }
+            require(dirSnap.exists() && referrerId.isNotBlank()) {
+                "Yeh referral number ($cleanCode) registered nahi hai. Sahi 10-digit mobile number ya company code ${com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE} dalein."
+            }
+            require(referrerId != verifiedUid) {
+                "Aap apna khud ka mobile number referral code ke roop me use nahi kar sakte."
+            }
+        }
+
+        userRef.update("referredBy", cleanCode).await()
+
+        // Immediately link referred customer profile into referrer's Referral Dashboard (zero commission for master code)
+        if (!isCompanyMaster && referrerId.isNotBlank() && referrerId != verifiedUid) {
+            val signupDocId = "${verifiedUid}_signup"
+            val buyerName = snapshot.getString("displayName").orEmpty()
+                .ifBlank { Firebase.auth.currentUser?.displayName.orEmpty() }
+                .ifBlank { "New Customer" }
+            val buyerEmail = snapshot.getString("email").orEmpty()
+                .ifBlank { Firebase.auth.currentUser?.email.orEmpty() }
+            val buyerPhone = snapshot.getString("phone").orEmpty()
+            runCatching {
+                db.collection("referrals").document(signupDocId).set(
+                    hashMapOf(
+                        "referrerId" to referrerId,
+                        "referrerType" to referrerRole,
+                        "referrerCode" to cleanCode,
+                        "referredUserId" to verifiedUid,
+                        "referredUserName" to buyerName,
+                        "referredUserEmail" to buyerEmail,
+                        "referredUserPhone" to buyerPhone,
+                        "planActive" to false,
+                        "renewalCount" to 0,
+                        "commissionEarned" to 0.0,
+                        "entryType" to "SIGNUP",
+                        "reason" to "Signed up with referral number $cleanCode",
+                        "status" to "Signed Up",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                ).await()
+            }
+        }
+
         saveLocalReferredBy(appContext, verifiedUid, cleanCode)
         Unit
     }.onFailure { if (it is CancellationException) throw it }

@@ -86,6 +86,14 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
         }
     }
     val hasAppliedReferral = !profile?.referredBy.isNullOrBlank() || localReferredBy.isNotBlank()
+    val ownPhone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(profile?.phone.orEmpty())
+    val isProfileCompleted = profile != null &&
+        profile!!.registrationCompleted &&
+        ownPhone10.length == 10 &&
+        profile!!.displayName.trim().length >= 2 &&
+        profile!!.factoryName.trim().length >= 2 &&
+        profile!!.address.trim().length >= 4
+
     if (referralCheckSettled && !hasAppliedReferral) {
         CustomerMandatoryReferralGate(
             email = email,
@@ -93,6 +101,30 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
             banner = banner,
             onDismissBanner = vm::clearBanner,
             onApplyReferral = { code -> vm.applyReferralCode(code) },
+            onSignOut = onSignOut
+        )
+        return
+    }
+    if (referralCheckSettled && hasAppliedReferral && !isProfileCompleted) {
+        CustomerMandatoryProfileGate(
+            email = email,
+            profile = profile,
+            factories = factories,
+            isBusy = isBusy,
+            banner = banner,
+            onDismissBanner = vm::clearBanner,
+            onSaveProfile = { name, phone, address, factoryName, factoryGate, factoryId ->
+                vm.updateProfile(
+                    displayName = name,
+                    phone = phone,
+                    address = address,
+                    factoryName = factoryName,
+                    factoryGate = factoryGate,
+                    photoUrl = profile?.photoUrl.orEmpty(),
+                    factoryId = factoryId,
+                    requireAllOnboardingFields = true
+                )
+            },
             onSignOut = onSignOut
         )
         return
@@ -209,7 +241,7 @@ fun CustomerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
                     isBusy = isBusy,
                     banner = banner,
                     onDismissBanner = vm::clearBanner,
-                    onSave = vm::updateProfile,
+                    onSave = { n, p, a, f, g, ph -> vm.updateProfile(n, p, a, f, g, ph) },
                     onBack = { route = CustomerRoute.MORE },
                     factories = factories,
                     myFactoryRequests = myFactoryRequests,
@@ -602,18 +634,20 @@ private fun CustomerDashboardHome(
                                     contentDescription = plan.name
                                 )
                             }
+                            val perMealHome = com.example.util.TimeAndUpiUtils.calculateShiftDayWisePrice(plan.price, 1, "Morning")
+                            val single30Home = com.example.util.TimeAndUpiUtils.calculateShiftDayWisePrice(plan.price, 30, "Morning")
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     VegBadge()
                                     Text(plan.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 }
                                 Text(
-                                    "${plan.durationDays} days · ${plan.shift}",
+                                    "30d Both: ${com.example.util.TimeAndUpiUtils.formatInr(plan.price)} · 1-Shift: ${com.example.util.TimeAndUpiUtils.formatInr(single30Home)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            OutlinedEmeraldPill(text = "₹${plan.price.toInt()}", onClick = { onSelectPlan(plan) })
+                            OutlinedEmeraldPill(text = "${com.example.util.TimeAndUpiUtils.formatInr(perMealHome)}/meal", onClick = { onSelectPlan(plan) })
                         }
                     }
                 }
@@ -775,12 +809,14 @@ private fun CustomerMandatoryReferralGate(
     onSignOut: () -> Unit
 ) {
     var referralInput by remember { mutableStateOf("") }
+    val masterCode = com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
@@ -793,19 +829,20 @@ private fun CustomerMandatoryReferralGate(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                SoftTag("Step 1 of 2 · Referral Verification", TagMintBg, TagMintFg)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.CardGiftcard,
-                        contentDescription = "Referral Code Required",
+                        contentDescription = "Referral Number Required",
                         tint = EmeraldPrimary,
                         modifier = Modifier.size(32.dp)
                     )
                     Column {
                         Text(
-                            text = "Referral Code Required",
+                            text = "Referral Mobile Number",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -820,16 +857,34 @@ private fun CustomerMandatoryReferralGate(
                     }
                 }
                 Text(
-                    text = "Aage badhne aur app features use karne ke liye referral code dalna zaroori (mandatory) hai.",
+                    text = "Aage badhne ke liye apne referrer ka registered 10-digit mobile number dalein. Sirf valid registered number hi pass hoga.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Agar kisi ne refer nahi kiya hai, to company ka official referral code $masterCode dalein.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
                 CustomerFeedbackBanner(banner, onDismissBanner)
                 OutlinedTextField(
                     value = referralInput,
-                    onValueChange = { referralInput = it.uppercase() },
-                    label = { Text("Enter Referral Code *") },
-                    placeholder = { Text("e.g., BT1234") },
+                    onValueChange = { incoming ->
+                        referralInput = incoming.filter { it.isDigit() }.take(10)
+                    },
+                    label = { Text("10-Digit Referral Mobile Number *") },
+                    placeholder = { Text("e.g., $masterCode") },
+                    supportingText = { Text("${referralInput.length} / 10 digits") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                    ),
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -837,10 +892,10 @@ private fun CustomerMandatoryReferralGate(
                         .testTag("mandatory_referral_input")
                 )
                 SolidEmeraldButton(
-                    text = if (isBusy) "Verifying..." else "Verify & Continue",
+                    text = if (isBusy) "Verifying..." else "Verify & Next Step",
                     icon = Icons.Outlined.CheckCircle,
-                    enabled = !isBusy && referralInput.trim().length >= 4,
-                    onClick = { onApplyReferral(referralInput.trim()) },
+                    enabled = !isBusy && referralInput.length == 10,
+                    onClick = { onApplyReferral(referralInput) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("mandatory_referral_submit")
@@ -852,6 +907,184 @@ private fun CustomerMandatoryReferralGate(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("mandatory_referral_logout")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerMandatoryProfileGate(
+    email: String,
+    profile: UserProfile?,
+    factories: List<Factory>,
+    isBusy: Boolean,
+    banner: ActionBanner?,
+    onDismissBanner: () -> Unit,
+    onSaveProfile: (name: String, phone: String, address: String, factoryName: String, factoryGate: String, factoryId: String) -> Unit,
+    onSignOut: () -> Unit
+) {
+    var name by remember(profile?.displayName) {
+        mutableStateOf(profile?.displayName?.takeIf { it != "Balaji User" }.orEmpty())
+    }
+    var phone by remember(profile?.phone) {
+        mutableStateOf(com.example.util.TimeAndUpiUtils.normalizePhone10(profile?.phone.orEmpty()))
+    }
+    var selectedFactoryId by remember(profile?.factoryId) { mutableStateOf(profile?.factoryId.orEmpty()) }
+    var factoryName by remember(profile?.factoryName) { mutableStateOf(profile?.factoryName.orEmpty()) }
+    var factoryGate by remember(profile?.factoryGate) { mutableStateOf(profile?.factoryGate.orEmpty()) }
+    var address by remember(profile?.address) { mutableStateOf(profile?.address.orEmpty()) }
+
+    val canSave = !isBusy &&
+        name.trim().length >= 2 &&
+        phone.length == 10 &&
+        factoryName.trim().length >= 2 &&
+        address.trim().length >= 4
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        HairlineCard(
+            modifier = Modifier.fillMaxWidth(),
+            borderColor = EmeraldPrimary.copy(alpha = 0.5f)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SoftTag("Step 2 of 2 · Complete Profile", TagMintBg, TagMintFg)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PersonOutline,
+                        contentDescription = "Complete Profile",
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Apni Profile Complete Karein",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "Tiffin delivery aur aapke khud ke referral code ke liye Name, 10-digit Mobile Number, Factory aur Address bharna zaroori hai.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                CustomerFeedbackBanner(banner, onDismissBanner)
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Full Name *") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_name_input")
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { incoming -> phone = incoming.filter { it.isDigit() }.take(10) },
+                    label = { Text("Mobile Number (10 Digits) *") },
+                    supportingText = {
+                        Text(
+                            if (phone.length == 10) "Aapka referral code: $phone"
+                            else "${phone.length} / 10 digits — yeh number aapka referral code banega"
+                        )
+                    },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                    ),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_phone_input")
+                )
+                if (factories.isNotEmpty()) {
+                    Text(
+                        text = "Select Your Factory *",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        factories.forEach { f ->
+                            val isSel = selectedFactoryId == f.id || factoryName.equals(f.name, ignoreCase = true)
+                            FilterChip(
+                                selected = isSel,
+                                onClick = {
+                                    selectedFactoryId = f.id
+                                    factoryName = f.name
+                                },
+                                label = { Text(f.name) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = factoryName,
+                    onValueChange = {
+                        factoryName = it
+                        selectedFactoryId = factories.firstOrNull { f -> f.name.equals(it.trim(), true) }?.id.orEmpty()
+                    },
+                    label = { Text("Factory / Workplace Name *") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_factory_input")
+                )
+                OutlinedTextField(
+                    value = factoryGate,
+                    onValueChange = { factoryGate = it },
+                    label = { Text("Factory Gate / Landmark (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_gate_input")
+                )
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("Full Delivery Address *") },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_address_input")
+                )
+                SolidEmeraldButton(
+                    text = if (isBusy) "Saving Profile..." else "Save Profile & Start",
+                    icon = Icons.Outlined.CheckCircle,
+                    enabled = canSave,
+                    height = 50.dp,
+                    onClick = {
+                        onSaveProfile(name.trim(), phone, address.trim(), factoryName.trim(), factoryGate.trim(), selectedFactoryId)
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_profile_submit")
+                )
+                OutlinedEmeraldPill(
+                    text = "Sign Out",
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    onClick = onSignOut,
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_profile_logout")
                 )
             }
         }

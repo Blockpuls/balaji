@@ -153,8 +153,8 @@ fun AdminPlansScreen(
                     OutlinedTextField(
                         value = price,
                         onValueChange = { price = it },
-                        label = { Text("30 Days Base Price (₹)") },
-                        supportingText = { Text("Day-wise booking price = (30d Price ÷ 30) × Selected Days") },
+                        label = { Text("30 Days Price — Both Shifts / 60 Meals (₹)") },
+                        supportingText = { Text("Formula: (Price ÷ 60 meals) × Days × Shifts (Morning/Evening=1, Both=2)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("plan_base_price_input")

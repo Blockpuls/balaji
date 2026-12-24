@@ -150,10 +150,11 @@ class PartnerRepository(
         }
 
     suspend fun publishPartnerReferralCode(uid: String, code: String, name: String) {
-        val cleanCode = code.trim().uppercase()
-        if (uid.isBlank() || cleanCode.length < 4) return
+        val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(code)
+        if (uid.isBlank() || phone10.isBlank()) return
+        if (phone10 == com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) return
         runCatching {
-            db.collection("referral_codes").document(cleanCode).set(
+            db.collection("referral_codes").document(phone10).set(
                 hashMapOf(
                     "referrerId" to uid,
                     "referrerRole" to "delivery_partner",
@@ -542,16 +543,23 @@ class PartnerRepository(
     ): Result<Unit> = runCatching {
         val verifiedUid = requireUserId(uid)
         val cleanName = name.trim()
+        val phone10 = com.example.util.TimeAndUpiUtils.normalizePhone10(phone)
         require(cleanName.length >= 2) { "Please enter your full name." }
+        if (phone.isNotBlank()) {
+            require(phone10.length == 10) { "Kripya sahi 10-digit mobile number enter karein." }
+        }
+        val cleanPhone = phone10.ifBlank { phone.trim() }
 
         // Always update permitted fields in users/{uid}
-        db.collection("users").document(verifiedUid).update(
-            hashMapOf<String, Any>(
-                "displayName" to cleanName,
-                "phone" to phone.trim(),
-                "photoUrl" to photoUrl.trim()
-            )
-        ).await()
+        val userPayload = hashMapOf<String, Any>(
+            "displayName" to cleanName,
+            "phone" to cleanPhone,
+            "photoUrl" to photoUrl.trim()
+        )
+        if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+            userPayload["referralCode"] = phone10
+        }
+        db.collection("users").document(verifiedUid).update(userPayload).await()
 
         // Update permitted fields in delivery_partners/{uid} if Admin created the record
         val partnerRef = db.collection("delivery_partners").document(verifiedUid)
@@ -560,11 +568,14 @@ class PartnerRepository(
             partnerRef.update(
                 hashMapOf<String, Any>(
                     "name" to cleanName,
-                    "phone" to phone.trim(),
+                    "phone" to cleanPhone,
                     "photoUrl" to photoUrl.trim(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+        }
+        if (phone10.length == 10 && phone10 != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+            publishPartnerReferralCode(verifiedUid, phone10, cleanName)
         }
         Unit
     }.onFailure { if (it is CancellationException) throw it }

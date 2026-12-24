@@ -722,24 +722,24 @@ class AdminRepository(private val db: FirebaseFirestore) {
 
         var referrerUid = ""
         var referrerRole = "customer"
-        if (referredByCode.isNotBlank()) {
-            val refQuery = db.collection("users")
-                .whereEqualTo("referralCode", referredByCode)
-                .limit(1)
-                .get()
-                .await()
-            val refDoc = refQuery.documents.firstOrNull()
-            if (refDoc != null && refDoc.id != payment.userId) {
-                referrerUid = refDoc.id
-                referrerRole = refDoc.getString("role").orEmpty().ifBlank { "customer" }
+        if (referredByCode.isNotBlank() && referredByCode != com.example.util.TimeAndUpiUtils.COMPANY_MASTER_REFERRAL_CODE) {
+            val dirSnap = runCatching {
+                db.collection("referral_codes").document(referredByCode).get().await()
+            }.getOrNull()
+            val dirUid = dirSnap?.getString("referrerId").orEmpty()
+            if (dirUid.isNotBlank() && dirUid != payment.userId) {
+                referrerUid = dirUid
+                referrerRole = dirSnap?.getString("referrerRole").orEmpty().ifBlank { "customer" }
             } else {
-                val dirSnap = runCatching {
-                    db.collection("referral_codes").document(referredByCode).get().await()
-                }.getOrNull()
-                val dirUid = dirSnap?.getString("referrerId").orEmpty()
-                if (dirUid.isNotBlank() && dirUid != payment.userId) {
-                    referrerUid = dirUid
-                    referrerRole = dirSnap?.getString("referrerRole").orEmpty().ifBlank { "customer" }
+                val refQuery = db.collection("users")
+                    .whereEqualTo("referralCode", referredByCode)
+                    .limit(1)
+                    .get()
+                    .await()
+                val refDoc = refQuery.documents.firstOrNull()
+                if (refDoc != null && refDoc.id != payment.userId) {
+                    referrerUid = refDoc.id
+                    referrerRole = refDoc.getString("role").orEmpty().ifBlank { "customer" }
                 }
             }
         }

@@ -204,12 +204,9 @@ fun CustomerSubscriptionsScreen(
                     )
                 } else {
                     plans.forEach { plan ->
-                        val shiftsPerDay = when {
-                            plan.morningAvailable && plan.eveningAvailable && plan.shift.equals("Both", true) -> 2
-                            else -> 1
-                        }
-                        val deliveries30 = 30 * shiftsPerDay
-                        val perDayPrice = TimeAndUpiUtils.calculateMonthlyDayWisePrice(plan.price, 1)
+                        val perMealPrice = TimeAndUpiUtils.calculateShiftDayWisePrice(plan.price, 1, "Morning")
+                        val thirtyDaySinglePrice = TimeAndUpiUtils.calculateShiftDayWisePrice(plan.price, 30, "Morning")
+                        val deliveries30Both = 60
                         val shiftLabel = when {
                             plan.shift.equals("Morning", true) -> "Morning Only"
                             plan.shift.equals("Evening", true) -> "Evening Only"
@@ -321,22 +318,22 @@ fun CustomerSubscriptionsScreen(
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = TimeAndUpiUtils.formatInr(plan.price),
+                                                text = TimeAndUpiUtils.formatInr(perMealPrice),
                                                 style = MaterialTheme.typography.titleLarge,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = DeepForest
                                             )
                                             Text(
-                                                text = "30 Days",
+                                                text = "per meal",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = EmeraldDarkText
                                             )
                                         }
                                     }
 
-                                    // Subtitle: Days · Deliveries · Daily Rate · Shift
+                                    // Subtitle: Clear Both vs 1-Shift 30d breakdown
                                     Text(
-                                        text = "30 Days · $deliveries30 Deliveries · $shiftLabel · ${TimeAndUpiUtils.formatInr(perDayPrice)}/day",
+                                        text = "30d Both ($deliveries30Both meals): ${TimeAndUpiUtils.formatInr(plan.price)} · 1-Shift (30 meals): ${TimeAndUpiUtils.formatInr(thirtyDaySinglePrice)} · $shiftLabel",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -404,7 +401,7 @@ fun CustomerSubscriptionsScreen(
 
                                     // Primary Solid Green Choose Button
                                     SolidEmeraldButton(
-                                        text = "Choose (${TimeAndUpiUtils.formatInr(plan.price)} / 30d)",
+                                        text = "Choose Plan (From ${TimeAndUpiUtils.formatInr(perMealPrice)}/meal)",
                                         height = 50.dp,
                                         onClick = { onSelectPlanToPay(plan) },
                                         modifier = Modifier

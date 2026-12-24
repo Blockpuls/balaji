@@ -293,7 +293,7 @@ data class CustomerFeatureConfig(
     val appName: String = "Balaji Tiffin",
     val bannerText: String = "",
     val contactPhone: String = "",
-    val whatsappNumber: String = "7728982902",
+    val whatsappNumber: String = "7727879055",
     val supportEmail: String = "vijaykumawat772787@gmail.com",
     val upiId: String = "paytmqr5ga4pv@ptys",
     val upiAccountName: String = "Balaji Tiffin",

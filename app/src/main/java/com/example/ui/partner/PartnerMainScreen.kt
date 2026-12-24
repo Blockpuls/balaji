@@ -83,8 +83,9 @@ fun PartnerMainScreen(userId: String, email: String, onSignOut: () -> Unit) {
     val unreadNotifications = remember(notifications, userId, readReceiptIds) {
         notifications.count { !(it.userId == userId && it.isRead) && !readReceiptIds.contains(it.id) }
     }
-    val partnerReferralCode = remember(userProfile?.referralCode, userId) {
-        userProfile?.referralCode?.takeIf { it.isNotBlank() } ?: "BALAJI-P-${userId.take(6).uppercase()}"
+    val partnerReferralCode = remember(userProfile?.phone, partnerProfile?.phone) {
+        val raw = partnerProfile?.phone?.ifBlank { userProfile?.phone.orEmpty() } ?: userProfile?.phone.orEmpty()
+        com.example.util.TimeAndUpiUtils.normalizePhone10(raw)
     }
 
     if (showAiScreen) {

@@ -45,9 +45,9 @@ object ThemePrefs {
  * Shared support contact details (WhatsApp only for phone number + Email).
  */
 object SupportConstants {
-    const val WHATSAPP_DISPLAY = "7728982902 (WhatsApp Only)"
-    const val WHATSAPP_DIGITS = "917728982902"
-    const val WHATSAPP_RAW = "7728982902"
+    const val WHATSAPP_DISPLAY = "7727879055 (WhatsApp Only)"
+    const val WHATSAPP_DIGITS = "917727879055"
+    const val WHATSAPP_RAW = "7727879055"
     const val SUPPORT_EMAIL = "vijaykumawat772787@gmail.com"
 }
 

@@ -199,25 +199,55 @@ object TimeAndUpiUtils {
 
     const val DEFAULT_UPI_ID: String = "paytmqr5ga4pv@ptys"
     const val DEFAULT_MERCHANT_NAME: String = "Balaji Tiffin"
+    const val COMPANY_MASTER_REFERRAL_CODE: String = "7727879055"
 
     /**
-     * Exact day-wise pricing formula:
-     * Final Price = (30 Days Plan Price ÷ 30) × Selected Days (rounded HALF_UP to 2 decimals)
+     * Normalizes a user-entered Indian mobile number to strictly 10 digits, or returns empty string if invalid.
+     * Accepts "7727879055", "+91 7727879055", "917727879055", "07727879055".
+     */
+    fun normalizePhone10(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        val candidate = when {
+            digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+            digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+            else -> digits
+        }
+        return if (candidate.length == 10 && candidate.all { it.isDigit() }) candidate else ""
+    }
+
+    /**
+     * Shift + Day-wise pricing formula:
+     * Admin enters 30 Days price for Morning + Evening BOTH (60 meals total).
+     * Final Price = (30d Both Price ÷ 60) × Selected Days × ShiftsPerDay (Both=2, Morning/Evening=1) × Qty
+     */
+    fun calculateShiftDayWisePrice(
+        monthlyBothPrice: Double,
+        selectedDays: Int,
+        shift: String,
+        mealQuantity: Int = 1,
+        baseDurationDays: Int = 30
+    ): Double {
+        if (monthlyBothPrice <= 0.0 || selectedDays <= 0) return 0.0
+        val safeBaseDays = baseDurationDays.coerceAtLeast(1)
+        val baseTotalMeals = safeBaseDays.toLong() * 2L
+        val shiftsPerDay = if (shift.equals("Both", ignoreCase = true)) 2L else 1L
+        val selectedMeals = selectedDays.toLong() * shiftsPerDay * mealQuantity.coerceAtLeast(1).toLong()
+        return BigDecimal.valueOf(monthlyBothPrice)
+            .divide(BigDecimal.valueOf(baseTotalMeals), 10, RoundingMode.HALF_UP)
+            .multiply(BigDecimal.valueOf(selectedMeals))
+            .setScale(2, RoundingMode.HALF_UP)
+            .toDouble()
+    }
+
+    /**
+     * Convenience wrapper for day-wise pricing; defaults to "Both" (2 meals/day) when shift not specified.
      */
     fun calculateMonthlyDayWisePrice(
         monthlyPrice: Double,
         selectedDays: Int,
-        mealQuantity: Int = 1
-    ): Double {
-        if (monthlyPrice <= 0.0 || selectedDays <= 0) return 0.0
-        val base = BigDecimal.valueOf(monthlyPrice)
-        val perDay = base.divide(BigDecimal.valueOf(30), 10, RoundingMode.HALF_UP)
-        val total = perDay
-            .multiply(BigDecimal.valueOf(selectedDays.toLong()))
-            .multiply(BigDecimal.valueOf(mealQuantity.coerceAtLeast(1).toLong()))
-            .setScale(2, RoundingMode.HALF_UP)
-        return total.toDouble()
-    }
+        mealQuantity: Int = 1,
+        shift: String = "Both"
+    ): Double = calculateShiftDayWisePrice(monthlyPrice, selectedDays, shift, mealQuantity, 30)
 
     /** Formats INR cleanly: whole integers as ₹4,000 and fractional as ₹933.33 */
     fun formatInr(amount: Double): String {
@@ -240,17 +270,13 @@ object TimeAndUpiUtils {
         val days = durationDays.coerceAtLeast(1)
         val shiftsPerDay = if (shift.equals("Both", ignoreCase = true)) 2 else 1
         val totalMeals = days * shiftsPerDay * qty
-        val safeBaseDuration = baseDurationDays.coerceAtLeast(1)
-        val total = if (safeBaseDuration == 30) {
-            calculateMonthlyDayWisePrice(baseDailyOrPerShiftPrice, days, qty)
-        } else {
-            BigDecimal.valueOf(baseDailyOrPerShiftPrice)
-                .divide(BigDecimal.valueOf(safeBaseDuration.toLong()), 10, RoundingMode.HALF_UP)
-                .multiply(BigDecimal.valueOf(days.toLong()))
-                .multiply(BigDecimal.valueOf(qty.toLong()))
-                .setScale(2, RoundingMode.HALF_UP)
-                .toDouble()
-        }
+        val total = calculateShiftDayWisePrice(
+            monthlyBothPrice = baseDailyOrPerShiftPrice,
+            selectedDays = days,
+            shift = shift,
+            mealQuantity = qty,
+            baseDurationDays = baseDurationDays
+        )
         return totalMeals to total
     }
 

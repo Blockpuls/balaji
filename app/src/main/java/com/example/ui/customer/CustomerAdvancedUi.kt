@@ -319,18 +319,17 @@ fun CustomerExtendedCheckoutScreen(
     }
 
     val plan = selectedPlan ?: activePlans.firstOrNull()
+    val basePrice30Both = plan?.price ?: 3600.0
     val shiftsPerDay = if (shift.equals("Both", true)) 2 else 1
     val totalMeals = durationDays * shiftsPerDay * qty
-    val computedTotal = if (plan != null) {
-        TimeAndUpiUtils.calculateMonthlyDayWisePrice(
-            monthlyPrice = plan.price,
-            selectedDays = durationDays,
-            mealQuantity = qty
-        )
-    } else {
-        TimeAndUpiUtils.calculateMonthlyDayWisePrice(4000.0, durationDays, qty)
-    }
-    val perDayRate = if (plan != null) TimeAndUpiUtils.calculateMonthlyDayWisePrice(plan.price, 1, qty) else 0.0
+    val computedTotal = TimeAndUpiUtils.calculateShiftDayWisePrice(
+        monthlyBothPrice = basePrice30Both,
+        selectedDays = durationDays,
+        shift = shift,
+        mealQuantity = qty
+    )
+    val perMealRate = TimeAndUpiUtils.calculateShiftDayWisePrice(basePrice30Both, 1, "Morning", 1)
+    val perDayRate = TimeAndUpiUtils.calculateShiftDayWisePrice(basePrice30Both, 1, shift, qty)
 
     val dateRangeText = remember(durationDays) {
         val fmt = SimpleDateFormat("dd MMM", Locale.US)
@@ -449,7 +448,7 @@ fun CustomerExtendedCheckoutScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(plan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "30 Days Base: ${TimeAndUpiUtils.formatInr(plan.price)} · ${TimeAndUpiUtils.formatInr(perDayRate)} / day",
+                                    "30d Both (60 meals): ${TimeAndUpiUtils.formatInr(basePrice30Both)} · ${TimeAndUpiUtils.formatInr(perMealRate)}/meal · ${TimeAndUpiUtils.formatInr(perDayRate)}/day",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EmeraldDarkText,
                                     fontWeight = FontWeight.SemiBold
@@ -486,12 +485,14 @@ fun CustomerExtendedCheckoutScreen(
                                 .clickable(enabled = enabled) { shift = key }
                                 .testTag("shift_card_${key.lowercase()}")
                         ) {
+                            val shiftPrice = TimeAndUpiUtils.calculateShiftDayWisePrice(basePrice30Both, durationDays, key, qty)
+                            val shiftMeals = durationDays * (if (key == "Both") 2 else 1) * qty
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = title,
                                         style = MaterialTheme.typography.titleSmall,
@@ -499,9 +500,18 @@ fun CustomerExtendedCheckoutScreen(
                                         color = if (enabled) MaterialTheme.colorScheme.onSurface else InkTertiary
                                     )
                                     Text(
-                                        text = if (enabled) subtitle else "Not available for this plan",
+                                        text = if (enabled) "$subtitle · $shiftMeals meals (${durationDays}d)" else "Not available for this plan",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (enabled) {
+                                    Text(
+                                        text = TimeAndUpiUtils.formatInr(shiftPrice),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isSelected) DeepForest else EmeraldDarkText,
+                                        modifier = Modifier.padding(end = 6.dp)
                                     )
                                 }
                                 RadioButton(
@@ -525,11 +535,13 @@ fun CustomerExtendedCheckoutScreen(
                         ) {
                             rowItems.forEach { d ->
                                 val isSel = durationDays == d
-                                val priceForD = if (plan != null) {
-                                    TimeAndUpiUtils.calculateMonthlyDayWisePrice(plan.price, d, qty)
-                                } else {
-                                    TimeAndUpiUtils.calculateMonthlyDayWisePrice(4000.0, d, qty)
-                                }
+                                val priceForD = TimeAndUpiUtils.calculateShiftDayWisePrice(
+                                    monthlyBothPrice = basePrice30Both,
+                                    selectedDays = d,
+                                    shift = shift,
+                                    mealQuantity = qty
+                                )
+                                val mealsForD = d * shiftsPerDay * qty
                                 val dLabel = when (d) {
                                     1 -> "1 Day"
                                     3 -> "3 Days Trial"
@@ -563,6 +575,11 @@ fun CustomerExtendedCheckoutScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = DeepForest
+                                        )
+                                        Text(
+                                            text = "$mealsForD meals · ${if (shift == "Both") "Both" else shift}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }

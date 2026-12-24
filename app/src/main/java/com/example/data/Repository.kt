@@ -30,18 +30,12 @@ object Repository {
             "customer"
         }
 
-        val generatedCode = "BALAJI-${uid.take(6).uppercase()}"
-
         if (snapshot.exists()) {
             val profile = snapshot.toObject(UserProfile::class.java)
             if (profile != null) {
                 if (SUPER_ADMIN_EMAILS.contains(email.lowercase()) && profile.role != "super_admin") {
                     docRef.update("role", "super_admin").await()
                     return profile.copy(role = "super_admin")
-                }
-                if (profile.referralCode.isEmpty()) {
-                    docRef.update("referralCode", generatedCode).await()
-                    return profile.copy(referralCode = generatedCode)
                 }
                 return profile
             }
@@ -52,9 +46,10 @@ object Repository {
             email = email,
             displayName = name.ifEmpty { "Balaji User" },
             role = initialRole,
-            factoryName = "Bagru Industrial Area",
-            factoryGate = "Gate 1",
-            referralCode = generatedCode
+            factoryName = if (initialRole == "super_admin") "Bagru Industrial Area" else "",
+            factoryGate = if (initialRole == "super_admin") "Gate 1" else "",
+            referralCode = "",
+            registrationCompleted = (initialRole == "super_admin")
         )
         docRef.set(newProfile).await()
         return newProfile
